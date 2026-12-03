@@ -38,6 +38,7 @@ GATE_TOKENS=(
   unifiedWindows
   CLAUDE_CODE_RUSTLING_PIXEL
   tengu_rustling_pixel
+  CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE
 )
 
 # Broad surfaces. Reported only when the same issue also discusses metering.

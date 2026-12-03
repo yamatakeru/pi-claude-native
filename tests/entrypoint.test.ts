@@ -23,6 +23,12 @@ test("the child runs with native artifacts off, replacing an inherited value", (
   assert.equal(build({ CLAUDE_CODE_DISABLE_ARTIFACT: "0" })["CLAUDE_CODE_DISABLE_ARTIFACT"], "1");
 });
 
+test("the child runs with the replayed-thinking probe off, replacing an inherited value", () => {
+  const name = "CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE";
+  assert.equal(build({})[name], "1");
+  assert.equal(build({ [name]: "0" })[name], "1");
+});
+
 test("the override sets the label, and an empty override leaves the label to the CLI", () => {
   assert.equal(
     build({ [ENTRYPOINT_ENV]: "my-tool" })["CLAUDE_CODE_ENTRYPOINT"],

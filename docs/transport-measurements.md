@@ -183,6 +183,21 @@ Calls 1 and 2 returned no thinking, so calls 2 and 3 had none to send. The think
 
 So on 2.1.318, replayed signed thinking is still sent and accepted. The transcript was built for this check, not started on Claude Code 2.1.286 or earlier, so the case the change names was not tested. This transport replays history over stdin on every call instead of resuming a Claude Code session file, so the change most likely does not apply to it; that is an inference, not a measurement.
 
+### Replayed-thinking probe
+
+Claude Code 2.1.334 "Fixed sessions stuck behind a gateway that rewrites API errors: an unknown 400 or 422 is silently resent, then without earlier thinking; `CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE=1` turns it off". In the 2.1.335 binary the probe runs when the request sends earlier thinking and `ANTHROPIC_BASE_URL` is not a first-party URL, as with this transport's relay.
+
+On 2026-12-03, `streamClaudeNative` ran with the real `claude` executable and the real relay, pointed through the test upstream mode at a loopback server that answered every request with an unexplained 400. The transcript replayed one assistant turn, with or without a signed thinking block in its carrier. No paid requests were made. Each case ran with a dummy API key and an empty configuration directory. The three 2.1.335 cases were repeated with the maintainer's subscription login (claude.ai, Max) and gave the same counts.
+
+| Claude Code | Earlier thinking | Child environment | Upstream requests | Requests the relay denied |
+|---|---|---|---:|---:|
+| 2.1.335 | Yes | Without the switch | 1 | 4 |
+| 2.1.335 | Yes | `CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE=1` | 1 | 2 |
+| 2.1.335 | No | Without the switch | 1 | 2 |
+| 2.1.332 | Yes or no | Either | 1 | 2 |
+
+The probe's two resends reached only the relay, which denied them, and the error kept the upstream's own message. Turning the probe off therefore changes no outcome; it keeps Claude Code's own retries off, as `CLAUDE_CODE_MAX_RETRIES=0` does, and removes the extra denials. The child sets the switch. The other two denied attempts were present on 2.1.332 as well, and their source was not identified; `CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1` did not change them.
+
 ### Mid-conversation system messages (earlier fork rewrite)
 
 These measurements used the fork's former opt-in relay rewrite (`PI_DIRECTSDK_MID_CONVERSATION_SYSTEM=1`, fork #12). It was removed in fork #18 in favour of upstream v0.2.0's tool changes, which send the same kind of request: the initial prompt and tools, a deferred placeholder, and later changes as `role: system` messages. The numbers below were not re-measured with upstream's implementation.
