@@ -13,7 +13,14 @@
   "bugs": {
     "url": "https://github.com/yamatakeru/pi-claude-native/issues"
   },
-  "keywords": ["pi-package", "pi", "extension", "claude", "claude-code", "model-provider"],
+  "keywords": [
+    "pi-package",
+    "pi",
+    "extension",
+    "claude",
+    "claude-code",
+    "model-provider"
+  ],
   "files": [
     "extensions/**/*",
     "src/**/*",
@@ -45,8 +52,8 @@
     "protobufjs@7.6.6": true
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.6.1",
-    "@earendil-works/pi-coding-agent": "1.6.1",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
     "typescript": "^5.9.3"
   },
   "scripts": {

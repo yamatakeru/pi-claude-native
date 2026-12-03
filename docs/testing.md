@@ -32,13 +32,15 @@ Use `--pi /absolute/path/to/pi` or `PI_VERIFY_PI` to select another installed ex
 
 ## Verified environments
 
-The current maintainer installation is Pi 1.6.1 with Claude Code 2.1.332 on macOS arm64, confirmed with `pi --version` and `claude --version`. On these versions, these checks passed:
+The current maintainer installation is Pi 1.8.0 with Claude Code 2.1.335 on macOS arm64, confirmed with `pi --version` and `claude --version`. On these versions, these checks passed:
 
 - Offline startup (`npm run verify`): no stderr and no observed Claude child starts.
 - Fresh model request (`fresh --paid`): a successful response with the user's full extension set.
-- Model discovery from the served picker, as a temporary check: `discoverModels` returned 14 picker rows without a model turn, and the catalog built from them included Claude Fable 5.2.
-- Warm cache (`warm --paid`, no prior session): three successful requests, one upstream request each, stable Pi prompt and tool hashes, and cache reads of 0%, 98.70% and 99.86%.
-- `npm run check` and `npm test` with the development dependencies on Pi 1.6.1.
+- Warm cache (`warm --paid`, no prior session): three successful requests, one upstream request each, stable Pi prompt and tool hashes, and cache reads of 0%, 98.66% and 99.89%.
+- `npm run check` and `npm test` with the development dependencies on Pi 1.8.0.
+- A maintainer session on Opus 5.5, as a temporary check: 28 consecutive tool-loop requests, whose replies carried signed thinking in 22 of their carriers, replayed in the later requests. Each request admitted one upstream request with none denied, `nativeContext` applied its steps with none skipped, and each request read everything the previous one had read and written. Whether Claude Code sent the replayed thinking was not captured.
+
+Model discovery from the served picker last ran on Pi 1.6.1 with Claude Code 2.1.332, as a temporary check: `discoverModels` returned 14 picker rows without a model turn, and the catalog built from them included Claude Fable 5.2.
 
 The remaining checks last ran on Pi 1.5.2 with Claude Code 2.1.322:
 

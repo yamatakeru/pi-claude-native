@@ -410,6 +410,9 @@ export function buildChildEnv(options: {
   env["ENABLE_TOOL_SEARCH"] = "false";
   env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1";
   env["CLAUDE_CODE_MAX_RETRIES"] = "0";
+  // From 2.1.334 the CLI resends a request that sent earlier thinking after an
+  // unexplained 400 or 422 from a non-first-party URL, which the relay denies.
+  env["CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE"] = "1";
   // Explicitly match the replay anchor: a shorter TTL before a longer native
   // breakpoint is invalid, and native subscription defaults can change.
   env["CLAUDE_CODE_PROMPT_CACHE_TTL"] = promptCacheTtl(env);

@@ -32,7 +32,8 @@ Maintainer pull requests remain available for branch review and CI.
 - A literal identifier this transport writes or reads: the billing identity label, the
   `CLAUDE_CODE_*` variables the child receives, `isUsingOverage`, `unifiedWindows`, or the
   setting that decides whether replayed thinking is sent (`CLAUDE_CODE_RUSTLING_PIXEL`,
-  `tengu_rustling_pixel`).
+  `tengu_rustling_pixel`), or the switch for Claude Code's replayed-thinking probe
+  (`CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE`).
 - A report about the SDK, `claude -p`, or headless use that also discusses metering. Reports
   about the desktop app, VS Code, Cowork, and other clients stay out of this group.
 
