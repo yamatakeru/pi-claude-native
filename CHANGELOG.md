@@ -2,6 +2,14 @@
 
 Pi shows the entries newer than the last version it saw on the first fresh launch after an update. The [release notes](https://github.com/yamatakeru/pi-claude-native/releases) start from the same text and add details and how to pin a release.
 
+## [0.9.5] - 2026-12-03
+
+Verified with Pi 1.8.0 and Claude Code 2.1.335.
+
+### Changed
+
+- From 2.1.334, when Anthropic answers with an unexplained 400 or 422 error, Claude Code resends the request, then resends it again without earlier thinking. Claude Native already blocked these resends before they reached Anthropic, so they never used your plan and the error you see is unchanged. Claude Native now turns this off in Claude Code, as it does for Claude Code's other retries ([#112](https://github.com/yamatakeru/pi-claude-native/pull/112)).
+
 ## [0.9.4] - 2026-11-21
 
 On Pi 1.6.0, a connection that breaks after the request was sent is now retried. This release documents why and how to turn it off.
