@@ -165,7 +165,7 @@ Claude Code 2.1.346 "Added `cc_entrypoint`, the name of the Claude Code app in u
 | 2.1.341 | `device_id`, `account_uuid`, `session_id` | `cc_entrypoint=pi-claude-native` |
 | 2.1.346 | `device_id`, `account_uuid`, `session_id`, `cc_entrypoint` (`pi-claude-native`) | `cc_entrypoint=pi-claude-native` |
 
-The metadata repeats the label the billing header already carries; the relay forwards both unchanged. A paid `fresh` request on Pi 1.9.1 with Claude Code 2.1.346 then succeeded under the default usage-credit guard, so the request was still accepted as plan usage. The changelog names `CLAUDE_CODE_ATTRIBUTION_HEADER=0` as the way to leave the field out; Claude Native does not set it.
+The metadata repeats the label the billing header already carries; the relay forwards both unchanged. A paid `fresh` request on Pi 1.9.1 with Claude Code 2.1.346 then succeeded, and the usage-credit guard, which relies on what Claude Code reports, did not detect usage credits. Anthropic's classification itself is not visible to this check. The changelog names `CLAUDE_CODE_ATTRIBUTION_HEADER=0` as the way to leave the field out; Claude Native neither sets nor removes it, so a value in Pi's environment reaches the child.
 
 ### Artifact scratchpad line under the custom label
 

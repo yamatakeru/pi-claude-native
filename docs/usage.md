@@ -55,7 +55,8 @@ from inside another Claude client would otherwise report that client's identity.
 another label, of 1 to 64 characters of letters, digits, dot, underscore, or hyphen, to report a
 different identity, or set it to an empty string to let Claude Code label the session itself.
 From Claude Code 2.1.346 the same label also appears in the request's `metadata`, because Claude Code
-treats the relay as a gateway (see
+treats the relay as a gateway, unless `CLAUDE_CODE_ATTRIBUTION_HEADER=0` is set in Pi's environment,
+which leaves it out (see
 [transport-measurements.md](transport-measurements.md#client-label-in-request-metadata)).
 
 A custom label alone is not accepted for every prompt. Anthropic also rejects a request whose
