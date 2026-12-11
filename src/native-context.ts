@@ -4,7 +4,9 @@
  * breakpoint on it; none of it recurs in the next request. This restores the
  * invariant that request N's prefix through its message breakpoint starts
  * request N+1. Exact matches only; otherwise the body forwards as built.
- * Ported from the Hermes reference relay; see docs/architecture.md.
+ * The date line stays where the CLI puts it, so the environment message never
+ * depends on the date (#69). Ported from the Hermes reference relay, which
+ * moves the date back into the environment message; see docs/architecture.md.
  */
 
 import { isDeepStrictEqual as deepEqual } from "node:util";
@@ -16,7 +18,6 @@ type Message = Record<string, unknown> & { role?: unknown; content?: unknown };
 
 export type NativeContextStep =
   | "toolResultRestored"
-  | "dateLineRestored"
   | "reminderDropped"
   | "openingReordered"
   | "breakpointPinned"
@@ -42,8 +43,6 @@ const UNCACHEABLE = new Set(["thinking", "redacted_thinking"]);
 // breakpoint, itself included, and allows this many breakpoints per request.
 const LOOKBACK = 20;
 const MAX_BREAKPOINTS = 4;
-// The only CLI text matched by wording; anything looser could move varying text.
-const DATE_LINE = /^Today's date is \d{4}-\d{2}-\d{2}\.$/;
 
 function plain(block: unknown): unknown {
   if (!isRecord(block)) return block;
@@ -264,53 +263,6 @@ function restoreQueriedTurn(
   return "restored";
 }
 
-/**
- * Return the trailing date line to the end of the environment message. On
- * Fable it leads a trailing message that also holds a per-step reminder on
- * tool-result steps (#41); only the date moves.
- */
-function restoreDateLine(messages: Message[]): boolean {
-  const last = messages[messages.length - 1];
-  const env = messages.slice(0, -1).find((message) => message.role === "system");
-  if (!last || last.role !== "system" || !env) return false;
-  const content = last.content;
-  const tail: unknown =
-    typeof content === "string"
-      ? { type: "text", text: content }
-      : Array.isArray(content)
-        ? content[0]
-        : undefined;
-  if (!isRecord(tail) || tail["type"] !== "text" || !DATE_LINE.test(tail["text"] as string)) {
-    return false;
-  }
-  const line = tail["text"] as string;
-  const original = env.content;
-  const target: unknown =
-    typeof original === "string"
-      ? { type: "text", text: original }
-      : Array.isArray(original)
-        ? original[original.length - 1]
-        : undefined;
-  if (!isRecord(target) || target["type"] !== "text" || (target["text"] as string).endsWith(line)) {
-    return false;
-  }
-  if (typeof original === "string") {
-    env.content = `${original}\n\n${line}`;
-  } else {
-    target["text"] = `${target["text"] as string}\n\n${line}`;
-  }
-  const whole = !Array.isArray(content) || content.length === 1;
-  const mark = tail["cache_control"] ?? (whole ? last["cache_control"] : undefined);
-  const previous = messages[messages.length - 2]?.content;
-  if (whole) messages.pop();
-  else content.shift();
-  if (mark !== undefined && Array.isArray(previous) && previous.length > 0) {
-    const block = previous[previous.length - 1] as Block;
-    if (!("cache_control" in block)) block["cache_control"] = mark;
-  }
-  return true;
-}
-
 /** A continuous native session carries this context once; replay would repeat it. */
 function dropReminder(messages: Message[], queried: Block[]): boolean {
   if (!queried.some((block) => block["type"] !== "tool_result")) return false;
@@ -477,7 +429,6 @@ export function stabilizeNativeRequest(
   const toolResults = restoreQueriedTurn(messages, frame);
   if (toolResults === "restored") report.applied.push("toolResultRestored");
   if (toolResults === "unmatched") report.skipped.push("queried tool results not uniquely matched");
-  if (restoreDateLine(messages)) report.applied.push("dateLineRestored");
   if (dropReminder(messages, frame)) report.applied.push("reminderDropped");
   // Reordering matters only for a request that caches; it never adds a marker.
   const hasMarks = messages.some(

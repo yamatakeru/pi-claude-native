@@ -36,6 +36,7 @@ Each scenario prints `PASS` or `FAIL`; the command exits with 1 when any fails. 
 - `cost`, `help`, `unknown-command`: a user message starting with a built-in or unknown command reaches upstream as text, with no slash-command reminder.
 - `bytes-hello`, `bytes-history`, `bytes-tool-result`: the upstream request is identical with and without `text_not_typed`, apart from `metadata`, compared as parsed JSON.
 - `control-char`: a complete tool call whose argument string holds a raw tab reaches Pi with the tab ([#116](https://github.com/yamatakeru/pi-claude-native/issues/116)).
+- `date-change`: on Haiku 5.5, a tool-result step on one date and the next user turn on the next, set through the child's `TZ`. The step's prefix through its message breakpoint starts the next request ([#69](https://github.com/yamatakeru/pi-claude-native/issues/69)).
 
 Run them when a Claude Code update is recorded under [Verified environments](#verified-environments), before a release, and in pull requests that change user frames or the upstream request.
 
