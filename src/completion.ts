@@ -29,7 +29,7 @@ import {
   upstreamError,
 } from "./errors.js";
 import type { NativeOutput } from "./native-output.js";
-import { toolBareName } from "./request.js";
+import { activeToolName, toolPrefixedName } from "./request.js";
 import { deepClone, isRecord, toNumber } from "./types.js";
 import type {
   NativeAssistantMessage,
@@ -319,13 +319,16 @@ function publishToolCalls(options: Publication): ToolCall[] {
     // SAFETY: native content blocks are JSON objects; each field is checked below.
     const raw = block as unknown as Record<string, unknown>;
     const name = typeof raw["name"] === "string" ? raw["name"] : "";
-    const bare = toolBareName(name);
-    if (!bare || !toolNames.includes(bare)) {
+    const bare = activeToolName(name, toolNames);
+    if (!bare) {
       throw new ClaudeNativeError(
         "native",
         "Native returned a tool outside the active tools",
       );
     }
+    // The response is replayed from the carrier as is, so a call whose name
+    // dropped the server segment must name the tool Claude Code declared.
+    raw["name"] = toolPrefixedName(bare);
     const parsed = parseToolInput(raw["input"]);
     const toolCall: ToolCall = {
       type: "toolCall",

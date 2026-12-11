@@ -45,8 +45,8 @@ const answer = (block: Json, delta: Json, stopReason: string): Upstream => ({
   ]),
 });
 const textAnswer = answer({ type: "text", text: "" }, { type: "text_delta", text: "ok" }, "end_turn");
-const readAnswer = (partialJson: string) => answer(
-  { type: "tool_use", id: "toolu_loopback", name: "mcp__pi__read", input: {} },
+const readAnswer = (partialJson: string, name = "mcp__pi__read") => answer(
+  { type: "tool_use", id: "toolu_loopback", name, input: {} },
   { type: "input_json_delta", partial_json: partialJson },
   "tool_use",
 );
@@ -265,6 +265,27 @@ async function dateChange(): Promise<void> {
   }
 }
 
+/**
+ * A call whose name dropped the server segment (`mcp__read`) reaches Pi as
+ * `read`, and the next request replays it under the declared name (#118).
+ */
+async function toolNameSlip(): Promise<void> {
+  const ask = user("read x");
+  const first = await run([ask], { reply: readAnswer('{"path":"x"}', "mcp__read") });
+  const reply = first.final?.["message"] as { content?: Json[] } | undefined;
+  if (first.final?.["type"] !== "done" || !reply) fail(`first call ended with ${String(first.final?.["type"])}`);
+  const calls = (reply!.content ?? []).filter((block) => block["type"] === "toolCall");
+  if (JSON.stringify(calls.map((call) => call["name"])) !== JSON.stringify(["read"])) fail(`published ${JSON.stringify(calls)}`);
+  const result = { role: "toolResult", toolCallId: calls[0]!["id"], toolName: "read", content: [{ type: "text", text: "contents" }], isError: false, timestamp: 0 };
+  const next = await run([ask, reply as Json, result]);
+  if (next.final?.["type"] !== "done" || next.bodies.length !== 1) fail(`next call ended with ${String(next.final?.["type"])}`);
+  const names = ((next.bodies[0]!["messages"] as Json[]) ?? [])
+    .flatMap((message) => Array.isArray(message["content"]) ? (message["content"] as Json[]) : [])
+    .filter((block) => block["type"] === "tool_use")
+    .map((block) => block["name"]);
+  if (JSON.stringify(names) !== JSON.stringify(["mcp__pi__read"])) fail(`replayed tool names ${JSON.stringify(names)}`);
+}
+
 const mention = `please see @${secretPath} and summarize`;
 const toolCall = assistant([{ type: "toolCall", id: "toolu_a", name: "read", arguments: { path: "x" } }], "toolUse");
 const scenarios: Record<string, () => Promise<void>> = {
@@ -286,6 +307,7 @@ const scenarios: Record<string, () => Promise<void>> = {
   ]),
   "control-char": rawControlCharInToolInput,
   "date-change": dateChange,
+  "tool-name-slip": toolNameSlip,
 };
 
 const selected = process.argv.slice(2);
