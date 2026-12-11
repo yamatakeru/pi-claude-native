@@ -52,8 +52,8 @@
     "protobufjs@7.6.6": true
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-ai": "1.9.1",
+    "@earendil-works/pi-coding-agent": "1.9.1",
     "typescript": "^5.9.3"
   },
   "scripts": {

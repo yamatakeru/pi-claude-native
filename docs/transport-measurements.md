@@ -155,6 +155,18 @@ Three options were considered:
 - **Strip the date from the opening's environment message and add a trailing date message (rejected).** Proposed in #69. The opening's environment message is not in its cached prefix, so the change gains nothing, and the opening would carry two system messages in a row, a layout the CLI does not send.
 - **Split the opening's environment message into two blocks, the date last (rejected).** Same reason: it changes the opening without changing what is cached.
 
+### Client label in request metadata
+
+Claude Code 2.1.346 "Added `cc_entrypoint`, the name of the Claude Code app in use, to `metadata.user_id` in requests through an LLM gateway". The child's `ANTHROPIC_BASE_URL` is the relay, so Claude Code treats this transport as a gateway. A loopback capture of the opening request on Haiku 5.5 showed the field from 2.1.346 on:
+
+| Claude Code | `metadata.user_id` keys | Billing header |
+|---|---|---|
+| 2.1.337 | `device_id`, `account_uuid`, `session_id` | `cc_entrypoint=pi-claude-native` |
+| 2.1.341 | `device_id`, `account_uuid`, `session_id` | `cc_entrypoint=pi-claude-native` |
+| 2.1.346 | `device_id`, `account_uuid`, `session_id`, `cc_entrypoint` (`pi-claude-native`) | `cc_entrypoint=pi-claude-native` |
+
+The metadata repeats the label the billing header already carries; the relay forwards both unchanged. A paid `fresh` request on Pi 1.9.1 with Claude Code 2.1.346 then succeeded, and the usage-credit guard, which relies on what Claude Code reports, did not detect usage credits. Anthropic's classification itself is not visible to this check. The changelog names `CLAUDE_CODE_ATTRIBUTION_HEADER=0` as the way to leave the field out; Claude Native neither sets nor removes it, so a value in Pi's environment reaches the child.
+
 ### Artifact scratchpad line under the custom label
 
 A loopback server recorded `/v1/messages` bodies from Claude Code 2.1.312 and 2.1.316 on macOS, run with this extension's child arguments and environment. No paid requests were made.
