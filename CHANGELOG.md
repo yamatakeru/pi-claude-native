@@ -2,6 +2,21 @@
 
 Pi shows the entries newer than the last version it saw on the first fresh launch after an update. The [release notes](https://github.com/yamatakeru/pi-claude-native/releases) start from the same text and add details and how to pin a release.
 
+## [0.10.0] - 2026-12-12
+
+Verified with Pi 1.9.1 and Claude Code 2.1.346. Claude Native now needs Claude Code 2.1.300 or later. Each conversation reads less from the prompt cache once, on its first request after the update.
+
+### Changed
+
+- Claude Code 2.1.300 or later is required. Older versions fail with `Unsupported claude version`; update with `claude update`. 2.1.300 is the first version that honours the marker in the next item ([#115](https://github.com/yamatakeru/pi-claude-native/issues/115), [#121](https://github.com/yamatakeru/pi-claude-native/pull/121)).
+
+### Fixed
+
+- Claude Code no longer treats your messages as typed at its own prompt. Before, `@/path/to/file` in a message made Claude Code read that file into the request without a Pi tool call or approval, on every later turn too, and a message starting with `/cost` or `/help` failed with `Incomplete native response` ([#115](https://github.com/yamatakeru/pi-claude-native/issues/115), [#121](https://github.com/yamatakeru/pi-claude-native/pull/121)).
+- A tool call whose argument holds a raw tab or newline is accepted. Before, the turn failed with `Incomplete upstream response … relay failure Error during response` ([#116](https://github.com/yamatakeru/pi-claude-native/issues/116), [#122](https://github.com/yamatakeru/pi-claude-native/pull/122)).
+- A conversation that continues past midnight keeps its prompt cache. Before, the first request after the date changed wrote the whole conversation to the cache again. The fix changes the cached start of each conversation once, so its first request after this update does the same ([#69](https://github.com/yamatakeru/pi-claude-native/issues/69), [#123](https://github.com/yamatakeru/pi-claude-native/pull/123)).
+- A tool call named `mcp__read` or `read` instead of `mcp__pi__read` runs the tool. Before, the turn failed with `Native returned a tool outside the active tools` ([#118](https://github.com/yamatakeru/pi-claude-native/issues/118), [#124](https://github.com/yamatakeru/pi-claude-native/pull/124)).
+
 ## [0.9.5] - 2026-12-03
 
 Verified with Pi 1.8.0 and Claude Code 2.1.335.
