@@ -85,10 +85,25 @@ export function toolPrefixedName(bare: string): string {
 }
 
 /** Bare Pi tool name for a native tool name, or null when foreign. */
-export function toolBareName(native: string): string | null {
+function toolBareName(native: string): string | null {
   return native.startsWith(TOOL_NAME_PREFIX)
     ? native.slice(TOOL_NAME_PREFIX.length)
     : null;
+}
+
+/**
+ * The active Pi tool a native tool call names, or null. Claude Code exposes
+ * Pi's tools as `mcp__pi__<tool>`, and the model sometimes drops the server
+ * segment and calls `mcp__<tool>` or the bare `<tool>` (#118). Claude Code
+ * itself declares no other tools here, so those names count when they name an
+ * active tool.
+ */
+export function activeToolName(native: string, active: readonly string[]): string | null {
+  const bare = toolBareName(native);
+  if (bare !== null) return active.includes(bare) ? bare : null;
+  if (active.includes(native)) return native;
+  const withoutServer = native.startsWith("mcp__") ? native.slice("mcp__".length) : null;
+  return withoutServer !== null && active.includes(withoutServer) ? withoutServer : null;
 }
 
 const BANNED_TOP_LEVEL = ["oneOf", "allOf", "anyOf"] as const;

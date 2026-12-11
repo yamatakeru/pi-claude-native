@@ -132,7 +132,7 @@ The provider reads `rate_limit_event.rate_limit_info`. If the authoritative resp
 
 ### Inert MCP (`src/inert-mcp.ts`)
 
-The MCP server name in the native child is `pi`. Tool names are `mcp__pi__<name>`. The server advertises Pi tools so the CLI can call them. It never executes them. Pi alone executes tools. A request with no active Pi tools, such as a compaction summary or `toolChoice: "none"`, mounts no server; the native request is unchanged, even with replayed `mcp__pi__` calls (#93).
+The MCP server name in the native child is `pi`. Tool names are `mcp__pi__<name>`. The server advertises Pi tools so the CLI can call them. It never executes them. The model sometimes drops the server segment and calls `mcp__<name>` or the bare `<name>`. Such a call is accepted when it names an active Pi tool, since Claude Code declares no tools of its own here, and the stored response names it `mcp__pi__<name>`, so the next request replays it under the declared name ([#118](https://github.com/yamatakeru/pi-claude-native/issues/118)). Pi alone executes tools. A request with no active Pi tools, such as a compaction summary or `toolChoice: "none"`, mounts no server; the native request is unchanged, even with replayed `mcp__pi__` calls (#93).
 
 The helper uses `process.execPath`. Under Bun, its MCP configuration sets `BUN_BE_BUN=1` only for that helper, so a compiled Pi executable runs the JavaScript rather than starting another agent. Node launches remain unchanged.
 

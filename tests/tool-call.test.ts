@@ -62,11 +62,35 @@ test("emits calls to active tools in order and ends the turn as tool use", async
 });
 
 test("rejects a call to a tool outside the active tools", async (t) => {
+  for (const name of ["mcp__pi__gone", "mcp__gone", "gone", "mcp__other__read"]) {
+    const events = await toolTurn(t, [
+      { type: "tool_use", id: "toolu_gone", name, input: {} },
+    ]);
+
+    assert.equal(events.some((event) => event.type === "done"), false, name);
+    assert.equal(events.some((event) => event.type === "toolcall_start"), false, name);
+    assert.match(errorMessage(events).errorMessage ?? "", /Native returned a tool outside the active tools/, name);
+  }
+});
+
+// #118: the model sometimes drops the server segment of `mcp__pi__<tool>`.
+test("accepts a call to an active tool whose name dropped the server segment", async (t) => {
   const events = await toolTurn(t, [
-    { type: "tool_use", id: "toolu_gone", name: "mcp__pi__gone", input: {} },
+    { type: "tool_use", id: "toolu_a", name: "mcp__read", input: { path: "a.txt" } },
+    { type: "tool_use", id: "toolu_b", name: "read", input: { path: "b.txt" } },
   ]);
 
-  assert.equal(events.some((event) => event.type === "done"), false);
-  assert.equal(events.some((event) => event.type === "toolcall_start"), false);
-  assert.match(errorMessage(events).errorMessage ?? "", /Native returned a tool outside the active tools/);
+  const done = doneMessage(events);
+  assert.equal(done.stopReason, "toolUse");
+  assert.deepEqual(done.content, [
+    { type: "toolCall", id: "toolu_a", name: "read", arguments: { path: "a.txt" } },
+    { type: "toolCall", id: "toolu_b", name: "read", arguments: { path: "b.txt" } },
+  ]);
+  // The carrier replays the calls under the name Claude Code declared.
+  const carrier = done.diagnostics?.find((d) => d.type === "pi-claude-native/native");
+  const messages = (carrier?.details as { messages: Array<{ content: Array<{ type: string; name?: string }> }> }).messages;
+  assert.deepEqual(
+    messages.flatMap((m) => m.content).filter((b) => b.type === "tool_use").map((b) => b.name),
+    ["mcp__pi__read", "mcp__pi__read"],
+  );
 });
