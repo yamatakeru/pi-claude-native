@@ -60,6 +60,7 @@
     "check": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json",
     "test": "node --experimental-strip-types --disable-warning=DEP0205 --import ./tests/register.mjs --test \"tests/*.test.ts\"",
-    "verify": "python3 scripts/verify.py startup"
+    "verify": "python3 scripts/verify.py startup",
+    "verify:loopback": "node --experimental-strip-types --disable-warning=DEP0205 --import ./tests/register.mjs scripts/loopback-cli.ts"
   }
 }
