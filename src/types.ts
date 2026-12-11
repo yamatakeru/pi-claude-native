@@ -58,7 +58,7 @@ export interface NativeAssistantMessage {
 /**
  * One history frame written to the child stdin. Historical user frames carry
  * `shouldQuery: false` and expect a zero-turn acknowledgment; only the final
- * frame may generate.
+ * frame may generate. Every user frame carries `text_not_typed: true`.
  */
 export interface NativeFrame {
   type: "user" | "assistant";
@@ -68,6 +68,12 @@ export interface NativeFrame {
     content: NativeContentBlock[];
   };
   shouldQuery?: boolean;
+  /**
+   * Claude Code's marker for user text not typed at its prompt (honoured from
+   * 2.1.300). Without it, `@path` reads a file and a leading built-in command
+   * such as `/cost` runs locally instead of reaching the model.
+   */
+  text_not_typed?: boolean;
 }
 
 /** Terminal `result` line emitted by the child on stdout. */

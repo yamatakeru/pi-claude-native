@@ -4,7 +4,9 @@
  * Pi owns the transcript. Each model call replays prior assistant, user, and
  * tool-result frames in native form through a fresh request-scoped child.
  * Historical user frames use `shouldQuery: false` with zero-turn
- * acknowledgments; only the final frame may generate.
+ * acknowledgments; only the final frame may generate. Every user frame is
+ * marked `text_not_typed`, so Claude Code neither expands `@path` mentions
+ * nor runs built-in commands in Pi's text.
  *
  * Replay follows the input contract in docs/adr/0001-replay-input-contract.md:
  * every history pi-ai's Anthropic provider can send is accepted. Parts the
@@ -272,7 +274,7 @@ export function prepareHistory(
     if (last?.type === "user") {
       last.message.content.push(...blocks);
     } else {
-      frames.push({ type: "user", message: { role: "user", content: blocks } });
+      frames.push({ type: "user", message: { role: "user", content: blocks }, text_not_typed: true });
     }
   };
   const replayAdjustments: ReplayAdjustment[] = [];

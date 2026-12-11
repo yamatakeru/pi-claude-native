@@ -1,0 +1,196 @@
+/**
+ * Real-CLI loopback checks: the installed `claude` driven through
+ * `streamClaudeNative`, against a loopback upstream that records each
+ * Messages request and answers with a scripted stream. A dummy API key and a
+ * scratch config directory keep every request off Anthropic, so no scenario
+ * uses a subscription.
+ *
+ * These checks cover Claude Code behaviour that the offline suite's fake child
+ * cannot: what the real CLI does with the frames this provider writes. See
+ * docs/testing.md ("Real-CLI loopback checks").
+ *
+ * Usage (from the repository root):
+ *   npm run verify:loopback [-- scenario ...]
+ * PI_CLAUDE_NATIVE_COMMAND selects another `claude` executable.
+ */
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { defaultDeps, streamClaudeNative, type CallDeps } from "../src/stream.ts";
+import { PROVIDER_ID } from "../src/models.ts";
+
+type Json = Record<string, unknown>;
+interface Upstream { status: number; headers: Record<string, string>; body: string }
+interface Run { final: Json | undefined; bodies: Json[] }
+
+const MODEL = "claude-haiku-4-5";
+const SECRET = "SECRET-FILE-CONTENT-115";
+
+const usage = { input_tokens: 3, output_tokens: 5 };
+const sse = (events: Json[]) => events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
+const textAnswer: Upstream = {
+  status: 200,
+  headers: { "content-type": "text/event-stream" },
+  body: sse([
+    { type: "message_start", message: { id: "msg_loopback", type: "message", role: "assistant", model: MODEL, content: [], usage } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage },
+    { type: "message_stop" },
+  ]),
+};
+
+const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+const user = (text: string) => ({ role: "user", content: [{ type: "text", text }], timestamp: 0 });
+const assistant = (content: Json[], stopReason = "stop") => ({
+  role: "assistant", content, api: "claude-native", provider: PROVIDER_ID, model: MODEL, usage: zero, stopReason, timestamp: 0,
+});
+const tools = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }];
+
+const root = mkdtempSync(join(tmpdir(), "pi-claude-native-loopback-"));
+const secretPath = join(root, "secret.txt");
+writeFileSync(secretPath, `${SECRET}\n`);
+// One child directory for every run, so two runs differ only in what they send.
+const cwd = join(root, "cwd");
+mkdirSync(cwd);
+
+async function run(messages: Json[], options: { stripTextNotTyped?: boolean } = {}): Promise<Run> {
+  const bodies: Json[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      if ((req.url ?? "").includes("/v1/messages")) {
+        bodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")) as Json);
+      }
+      res.writeHead(textAnswer.status, textAnswer.headers);
+      res.end(textAnswer.body);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const deps: CallDeps = {
+    ...defaultDeps,
+    makeRequestDir: () => mkdtempSync(join(root, "request-")),
+    childCwd: () => cwd,
+    spawn: (spawnOptions) => {
+      const child = defaultDeps.spawn(spawnOptions);
+      if (options.stripTextNotTyped) {
+        const writeLine = child.writeLine.bind(child);
+        child.writeLine = (line) => {
+          const frame = JSON.parse(line) as Json;
+          delete frame["text_not_typed"];
+          return writeLine(JSON.stringify(frame));
+        };
+      }
+      return child;
+    },
+  };
+  const model = {
+    id: MODEL, name: "Haiku", api: "claude-native", provider: PROVIDER_ID, baseUrl: "process://claude-native",
+    reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200_000, maxTokens: 4096,
+  };
+  const context = { messages: [{ role: "system", content: "You are a test.", toolsAdded: tools, timestamp: 0 }, ...messages] };
+  const stream = streamClaudeNative(model as any, context as any, {
+    timeoutMs: 60_000,
+    env: {
+      ...process.env,
+      PI_CLAUDE_NATIVE_TEST_UPSTREAM: "1",
+      ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
+      ANTHROPIC_API_KEY: "sk-ant-loopback",
+      PI_CLAUDE_NATIVE_CONFIG_DIR: join(root, "config"),
+    },
+  } as any, deps);
+  let final: Json | undefined;
+  try {
+    for await (const event of stream as AsyncIterable<Json>) {
+      if (event["type"] === "done" || event["type"] === "error") final = event;
+    }
+  } finally {
+    server.close();
+  }
+  return { final, bodies };
+}
+
+const withoutMetadata = (body: Json | undefined) => {
+  const { metadata: _metadata, ...rest } = body ?? {};
+  return JSON.stringify(rest);
+};
+const fail = (reason: string) => { throw new Error(reason); };
+
+/**
+ * User text must reach the model as typed text: one upstream request, holding
+ * the text, with no file read for `@path` and no note about a mention or a
+ * command (#115).
+ */
+async function reachesUpstreamAsText(messages: Json[], text: string): Promise<void> {
+  const { final, bodies } = await run(messages);
+  if (final?.["type"] !== "done") {
+    const error = final?.["error"] as { errorMessage?: string } | undefined;
+    fail(`ended with ${String(final?.["type"])}: ${error?.errorMessage ?? ""}`);
+  }
+  if (bodies.length !== 1) fail(`${bodies.length} upstream requests, expected 1`);
+  const body = JSON.stringify(bodies[0]);
+  if (!body.includes(JSON.stringify(text).slice(1, -1))) fail("the user text is missing from the request");
+  if (body.includes(SECRET)) fail("the mentioned file was read into the request");
+  if (/@-mentioned/.test(body)) fail("the request notes an @-mention");
+  if (/slash command/i.test(body)) fail("the request notes a slash command");
+}
+
+/** `text_not_typed` must not change the request Claude Code sends (#115). */
+async function byteNeutral(messages: Json[]): Promise<void> {
+  const marked = await run(messages);
+  const plain = await run(messages, { stripTextNotTyped: true });
+  for (const [label, r] of [["with the field", marked], ["without the field", plain]] as const) {
+    if (r.final?.["type"] !== "done" || r.bodies.length !== 1) fail(`${label}: ${String(r.final?.["type"])}, ${r.bodies.length} upstream requests`);
+  }
+  if (withoutMetadata(marked.bodies[0]) !== withoutMetadata(plain.bodies[0])) {
+    fail("the upstream request differs with and without text_not_typed");
+  }
+}
+
+const mention = `please see @${secretPath} and summarize`;
+const toolCall = assistant([{ type: "toolCall", id: "toolu_a", name: "read", arguments: { path: "x" } }], "toolUse");
+const scenarios: Record<string, () => Promise<void>> = {
+  "mention": () => reachesUpstreamAsText([user(mention)], mention),
+  "mention-replayed": () => reachesUpstreamAsText([user(mention), assistant([{ type: "text", text: "sure" }]), user("go on")], mention),
+  "cost": () => reachesUpstreamAsText([user("/cost of this design is too high, explain")], "/cost of this design"),
+  "help": () => reachesUpstreamAsText([user("/help")], "/help"),
+  "unknown-command": () => reachesUpstreamAsText([user("/foo bar")], "/foo bar"),
+  "bytes-hello": () => byteNeutral([user("hello")]),
+  "bytes-history": () => byteNeutral([
+    user("first"), assistant([{ type: "text", text: "one" }]),
+    // A missing file: without the field an existing one would be read here.
+    user(`second /cost @${join(root, "missing.txt")}`), assistant([{ type: "text", text: "two" }]),
+    user("third"),
+  ]),
+  "bytes-tool-result": () => byteNeutral([
+    user("read x"), toolCall,
+    { role: "toolResult", toolCallId: "toolu_a", toolName: "read", content: [{ type: "text", text: "contents" }], isError: false, timestamp: 0 },
+  ]),
+};
+
+const selected = process.argv.slice(2);
+const unknown = selected.filter((name) => !(name in scenarios));
+if (unknown.length > 0) {
+  console.error(`Unknown scenario: ${unknown.join(", ")}. Scenarios: ${Object.keys(scenarios).join(", ")}`);
+  process.exit(2);
+}
+let failed = 0;
+try {
+  for (const name of selected.length > 0 ? selected : Object.keys(scenarios)) {
+    try {
+      await scenarios[name]!();
+      console.log(`PASS ${name}`);
+    } catch (error) {
+      failed += 1;
+      console.log(`FAIL ${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}
+process.exit(failed > 0 ? 1 : 0);

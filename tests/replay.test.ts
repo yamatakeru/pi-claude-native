@@ -117,6 +117,41 @@ function toolResult(
   return { role: "toolResult", toolCallId, toolName, content, isError, timestamp: 2 };
 }
 
+// #115: Claude Code expands `@path` and runs built-in commands in user text
+// unless the frame says it was not typed at its prompt.
+test("marks every user frame, historical and final, as not typed", () => {
+  const frameFlags = (history: Parameters<typeof prepareHistory>[0]) =>
+    prepareHistory(history, new Set(["read"])).frames.map((frame) => [
+      frame.type,
+      frame.shouldQuery,
+      frame.text_not_typed,
+    ]);
+  const toolLoop = [
+    { role: "user" as const, content: "see @/etc/hosts", timestamp: 0 },
+    toolTurn([{ id: "call_1", name: "read", arguments: { path: "a.ts" } }]),
+    toolResult("call_1", "read", [{ type: "text", text: "contents" }]),
+  ];
+
+  // Final frame: a tool result.
+  assert.deepEqual(frameFlags(toolLoop), [
+    ["user", false, true],
+    ["assistant", undefined, undefined],
+    ["user", undefined, true],
+  ]);
+  // Final frame: a user message.
+  assert.deepEqual(frameFlags([
+    ...toolLoop,
+    toolTurn([]),
+    { role: "user", content: "/cost of this design", timestamp: 3 },
+  ]), [
+    ["user", false, true],
+    ["assistant", undefined, undefined],
+    ["user", false, true],
+    ["assistant", undefined, undefined],
+    ["user", undefined, true],
+  ]);
+});
+
 test("replays tool calls a request does not declare as text", () => {
   const restored = prepareHistory([
     { role: "user", content: "go", timestamp: 0 },

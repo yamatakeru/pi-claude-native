@@ -22,6 +22,22 @@ Run it on Node 22. The suite uses `node:test` and needs no subscription credenti
 
 The tests use a temporary fake executable in the stream tests. They do not prove real Claude generation, native cache reuse, or upstream acceptance of the beta fields. The installed-Pi harness remains the end-to-end gate.
 
+## Real-CLI loopback checks
+
+```sh
+npm run verify:loopback
+```
+
+These checks run the real `claude` through `streamClaudeNative` against a loopback upstream that records each Messages request and answers with a scripted stream. A dummy API key and a scratch config directory keep every request off Anthropic, so they use no subscription and need no login. Unlike the installed-Pi harness, they call the provider directly instead of going through Pi. They cover what the offline suite's fake child cannot: how the real CLI treats the frames this provider writes.
+
+Each scenario prints `PASS` or `FAIL`; the command exits with 1 when any fails. Name scenarios to run a subset (`npm run verify:loopback -- mention cost`). `PI_CLAUDE_NATIVE_COMMAND` selects another `claude` executable.
+
+- `mention`, `mention-replayed`: `@/abs/path` in a final or replayed user message reaches upstream as text, with no file read and no note about a mention ([#115](https://github.com/yamatakeru/pi-claude-native/issues/115)).
+- `cost`, `help`, `unknown-command`: a user message starting with a built-in or unknown command reaches upstream as text, with no slash-command reminder.
+- `bytes-hello`, `bytes-history`, `bytes-tool-result`: the upstream request is byte-identical with and without `text_not_typed`, apart from `metadata`.
+
+Run them when a Claude Code update is recorded under [Verified environments](#verified-environments), before a release, and in pull requests that change user frames or the upstream request.
+
 ## Harness requirements
 
 - Python 3 and the user’s installed Pi on `PATH`.
@@ -38,6 +54,8 @@ The current maintainer installation is Pi 1.8.0 with Claude Code 2.1.335 on macO
 - Fresh model request (`fresh --paid`): a successful response with the user's full extension set.
 - Warm cache (`warm --paid`, no prior session): three successful requests, one upstream request each, stable Pi prompt and tool hashes, and cache reads of 0%, 98.66% and 99.89%.
 - `npm run check` and `npm test` with the development dependencies on Pi 1.8.0.
+
+Real-CLI loopback checks last passed on Claude Code 2.1.345 and 2.1.300, the floor of the qualified range. Claude Code 2.1.263, 2.1.281, 2.1.290, 2.1.296 and 2.1.299 accept `text_not_typed` but ignore it: with the marker set, `@path` was still read and `/cost` still answered locally. That is why the floor is 2.1.300.
 - A maintainer session on Opus 5.5, as a temporary check: 28 consecutive tool-loop requests, whose replies carried signed thinking in 22 of their carriers, replayed in the later requests. Each request admitted one upstream request with none denied, `nativeContext` applied its steps with none skipped, and each request read everything the previous one had read and written. Whether Claude Code sent the replayed thinking was not captured.
 
 Model discovery from the served picker last ran on Pi 1.6.1 with Claude Code 2.1.332, as a temporary check: `discoverModels` returned 14 picker rows without a model turn, and the catalog built from them included Claude Fable 5.2.
