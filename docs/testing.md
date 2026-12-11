@@ -28,7 +28,7 @@ The tests use a temporary fake executable in the stream tests. They do not prove
 npm run verify:loopback
 ```
 
-These checks run the real `claude` through `streamClaudeNative` against a loopback upstream that records each Messages request and answers with a scripted stream. A dummy API key and a scratch config directory keep every request off Anthropic, so they use no subscription and need no login. Unlike the installed-Pi harness, they call the provider directly instead of going through Pi. They cover what the offline suite's fake child cannot: how the real CLI treats the frames this provider writes.
+These checks run the real `claude` through `streamClaudeNative` against a loopback upstream that records each Messages request and answers with a scripted stream. A dummy API key and a scratch config directory keep every request off Anthropic, so they use no subscription and need no login. They refuse to run while a backend selector such as `CLAUDE_CODE_USE_BEDROCK` is set, because the selected backend would bypass the loopback. Unlike the installed-Pi harness, they call the provider directly instead of going through Pi. They cover what the offline suite's fake child cannot: how the real CLI treats the frames this provider writes.
 
 Each scenario prints `PASS` or `FAIL`; the command exits with 1 when any fails. Name scenarios to run a subset (`npm run verify:loopback -- mention cost`). `PI_CLAUDE_NATIVE_COMMAND` selects another `claude` executable.
 

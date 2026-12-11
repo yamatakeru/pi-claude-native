@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultDeps, streamClaudeNative, type CallDeps } from "../src/stream.ts";
 import { PROVIDER_ID } from "../src/models.ts";
+import { CONFLICTING_BACKEND_VARS } from "../src/request.ts";
 
 type Json = Record<string, unknown>;
 interface Upstream { status: number; headers: Record<string, string>; body: string }
@@ -49,6 +50,14 @@ const assistant = (content: Json[], stopReason = "stop") => ({
   role: "assistant", content, api: "claude-native", provider: PROVIDER_ID, model: MODEL, usage: zero, stopReason, timestamp: 0,
 });
 const tools = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }];
+
+// Test mode lets backend selectors through, and a selected backend such as
+// Bedrock ignores ANTHROPIC_BASE_URL, so the request would leave the loopback.
+const selectors = CONFLICTING_BACKEND_VARS.filter((name) => process.env[name]);
+if (selectors.length > 0) {
+  console.error(`Refusing to run: ${selectors.join(", ")} would route Claude Code past the loopback upstream. Unset it first.`);
+  process.exit(2);
+}
 
 const root = mkdtempSync(join(tmpdir(), "pi-claude-native-loopback-"));
 const secretPath = join(root, "secret.txt");
