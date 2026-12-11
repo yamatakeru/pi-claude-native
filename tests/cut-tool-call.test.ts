@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Tool, TranscriptContext } from "@earendil-works/pi-ai/compat";
-import { SseCapture } from "../src/admission.ts";
+import { SseCapture, parseStreamedToolInput } from "../src/admission.ts";
 import {
   type NativeResponse,
   doneMessage,
@@ -41,6 +41,54 @@ test("the capture drops a tool call cut off at max_tokens", () => {
 test("the capture still rejects unparseable tool input that max_tokens does not explain", () => {
   const capture = new SseCapture();
   assert.throws(() => capture.feed(Buffer.from(sse(null, "tool_use"))), /tool input is not valid JSON \(stop_reason tool_use\)/);
+});
+
+// #116: the API can stream a raw control character inside an argument string.
+
+function toolReply(partialJson: string, stopReason: string): string {
+  return sseResponse({
+    blocks: [{ type: "tool_use", id: "toolu_tab", name: "mcp__pi__read", input: {}, partialJson }],
+    stopReason,
+    usage,
+  });
+}
+
+test("streamed tool input accepts raw control characters inside strings only", () => {
+  assert.deepEqual(parseStreamedToolInput('{"path":"a\tb\nc\u0001"}'), { path: "a\tb\nc\u0001" });
+  // Escapes stay as they are: an escaped quote does not end the string, and an
+  // escaped backslash does not escape the raw tab after it.
+  assert.deepEqual(parseStreamedToolInput('{"s":"q\\"\t","t":"\\\\\t"}'), { s: 'q"\t', t: "\\\t" });
+  assert.deepEqual(parseStreamedToolInput(""), {});
+  // JSON whitespace outside strings was always valid.
+  assert.deepEqual(parseStreamedToolInput('{\n\t"a": 1}'), { a: 1 });
+  assert.throws(() => parseStreamedToolInput('{"a":\u00011}'), SyntaxError);
+  assert.throws(() => parseStreamedToolInput('{"path":"a\tb'), SyntaxError);
+});
+
+test("the capture keeps a complete tool call whose argument string holds a raw tab", () => {
+  const capture = new SseCapture();
+  capture.feed(Buffer.from(toolReply('{"path":"a\tb.txt"}', "tool_use")));
+  assert.equal(capture.complete, true);
+  assert.deepEqual(capture.unparsed, []);
+  assert.deepEqual(capture.message?.content, [
+    { type: "tool_use", id: "toolu_tab", name: "mcp__pi__read", input: { path: "a\tb.txt" } },
+  ]);
+});
+
+test("a tool call with a raw tab cut off at max_tokens is still dropped", () => {
+  const capture = new SseCapture();
+  capture.feed(Buffer.from(toolReply('{"path":"a\tb', "max_tokens")));
+  assert.equal(capture.complete, true);
+  assert.deepEqual(capture.unparsed, ["mcp__pi__read"]);
+  assert.deepEqual(capture.message?.content, []);
+});
+
+test("a raw control character outside a string still fails a tool_use reply", () => {
+  const capture = new SseCapture();
+  assert.throws(
+    () => capture.feed(Buffer.from(toolReply('{"path":\u0001"x"}', "tool_use"))),
+    /tool input is not valid JSON \(stop_reason tool_use\)/,
+  );
 });
 
 // Claude Code keeps the cut call and answers it locally with a parse error,
