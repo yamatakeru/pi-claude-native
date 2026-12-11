@@ -73,7 +73,16 @@ writeFileSync(secretPath, `${SECRET}\n`);
 const cwd = join(root, "cwd");
 mkdirSync(cwd);
 
-async function run(messages: Json[], options: { stripTextNotTyped?: boolean; reply?: Upstream } = {}): Promise<Run> {
+interface RunOptions {
+  stripTextNotTyped?: boolean;
+  reply?: Upstream;
+  /** Model metadata in place of the Haiku 4.5 default. */
+  model?: Json;
+  /** The child's time zone, which sets the date Claude Code writes. */
+  tz?: string;
+}
+
+async function run(messages: Json[], options: RunOptions = {}): Promise<Run> {
   const reply = options.reply ?? textAnswer;
   const bodies: Json[] = [];
   const server = createServer((req, res) => {
@@ -109,6 +118,7 @@ async function run(messages: Json[], options: { stripTextNotTyped?: boolean; rep
   const model = {
     id: MODEL, name: "Haiku", api: "claude-native", provider: PROVIDER_ID, baseUrl: "process://claude-native",
     reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200_000, maxTokens: 4096,
+    ...options.model,
   };
   const context = { messages: [{ role: "system", content: "You are a test.", toolsAdded: tools, timestamp: 0 }, ...messages] };
   const stream = streamClaudeNative(model as any, context as any, {
@@ -119,7 +129,9 @@ async function run(messages: Json[], options: { stripTextNotTyped?: boolean; rep
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
       ANTHROPIC_API_KEY: "sk-ant-loopback",
       PI_CLAUDE_NATIVE_CONFIG_DIR: join(root, "config"),
+      ...(options.tz ? { TZ: options.tz } : {}),
     },
+    ...(model.reasoning ? { reasoning: "medium" } : {}),
   } as any, deps);
   let final: Json | undefined;
   try {
@@ -194,6 +206,65 @@ async function rawControlCharInToolInput(): Promise<void> {
   if (args !== JSON.stringify([["read", { path: "a\tb.txt" }]])) fail(`published ${args}`);
 }
 
+/** The last message cache breakpoint, as [message, block]. */
+function lastMessageMark(body: Json): [number, number] | undefined {
+  let mark: [number, number] | undefined;
+  (body["messages"] as Json[]).forEach((message, i) => {
+    const content = message["content"];
+    if (Array.isArray(content)) {
+      content.forEach((block: Json, j) => { if (block["cache_control"]) mark = [i, j]; });
+    } else if (message["cache_control"]) {
+      mark = [i, 0];
+    }
+  });
+  return mark;
+}
+
+/** Tools, system and messages through [message, block], without markers. */
+function prefixThrough(body: Json, [i, j]: [number, number]): string {
+  const messages = (body["messages"] as Json[]).slice(0, i + 1).map((message, k) => {
+    const content = typeof message["content"] === "string"
+      ? [{ type: "text", text: message["content"] }]
+      : (message["content"] as Json[]);
+    return { ...message, content: k === i ? content.slice(0, j + 1) : content };
+  });
+  return JSON.stringify({ tools: body["tools"], system: body["system"], messages }, (key, value: unknown) =>
+    key === "cache_control" ? undefined : value);
+}
+
+// Haiku 5.5 sends an environment system message, which holds the date on the
+// opening request; Haiku 4.5, the default above, does not.
+const HAIKU_5_5 = {
+  id: "claude-haiku-5-5", reasoning: true,
+  thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" },
+};
+
+/**
+ * A conversation that crosses midnight keeps its cache: a tool-result step on
+ * one date, then the next user turn on the next. The step's prefix through
+ * its message breakpoint must start the next request (#69).
+ */
+async function dateChange(): Promise<void> {
+  const step = [
+    user("read x"),
+    assistant([{ type: "toolCall", id: "toolu_a", name: "read", arguments: { path: "x" } }], "toolUse"),
+    { role: "toolResult", toolCallId: "toolu_a", toolName: "read", content: [{ type: "text", text: "contents" }], isError: false, timestamp: 0 },
+  ];
+  // UTC-11 and UTC+14 are on different dates at any moment.
+  const before = await run(step, { model: HAIKU_5_5, tz: "Pacific/Pago_Pago" });
+  const after = await run([...step, assistant([{ type: "text", text: "done" }]), user("and then?")], { model: HAIKU_5_5, tz: "Pacific/Kiritimati" });
+  for (const [label, r] of [["before", before], ["after", after]] as const) {
+    if (r.final?.["type"] !== "done" || r.bodies.length !== 1) fail(`${label}: ${String(r.final?.["type"])}, ${r.bodies.length} upstream requests`);
+  }
+  const dates = [before, after].map((r) => /Today's date is [\d-]+/.exec(JSON.stringify(r.bodies[0]))?.[0]);
+  if (!dates[0] || !dates[1] || dates[0] === dates[1]) fail(`the dates did not differ: ${dates.join(", ")}`);
+  const mark = lastMessageMark(before.bodies[0]!);
+  if (!mark) fail("the tool-result step has no message breakpoint");
+  if (prefixThrough(before.bodies[0]!, mark!) !== prefixThrough(after.bodies[0]!, mark!)) {
+    fail(`the next request does not start with the step's prefix through message ${mark![0]}`);
+  }
+}
+
 const mention = `please see @${secretPath} and summarize`;
 const toolCall = assistant([{ type: "toolCall", id: "toolu_a", name: "read", arguments: { path: "x" } }], "toolUse");
 const scenarios: Record<string, () => Promise<void>> = {
@@ -214,6 +285,7 @@ const scenarios: Record<string, () => Promise<void>> = {
     { role: "toolResult", toolCallId: "toolu_a", toolName: "read", content: [{ type: "text", text: "contents" }], isError: false, timestamp: 0 },
   ]),
   "control-char": rawControlCharInToolInput,
+  "date-change": dateChange,
 };
 
 const selected = process.argv.slice(2);

@@ -49,7 +49,7 @@ test("#1 opening request: CLI text moves behind the queried frame", () => {
   ]);
 });
 
-test("#1 later user turn: date line returns, reminder is dropped, breakpoint follows", () => {
+test("#1 later user turn: reminder is dropped, the date stays trailing, breakpoint follows", () => {
   const { result, body } = run(
     {
       messages: [
@@ -68,12 +68,13 @@ test("#1 later user turn: date line returns, reminder is dropped, breakpoint fol
     },
     [{ type: "text", text: "next" }],
   );
-  assert.deepEqual(result.report, { applied: ["dateLineRestored", "reminderDropped"], skipped: [] });
+  assert.deepEqual(result.report, { applied: ["reminderDropped", "breakpointPinned"], skipped: [] });
   assert.deepEqual(body["messages"], [
-    { role: "system", content: `env\n\n${DATE}` },
+    { role: "system", content: "env" },
     { role: "user", content: [{ type: "text", text: "hello", cache_control: CC }] },
     { role: "assistant", content: [{ type: "text", text: "hi" }] },
     { role: "user", content: [{ type: "text", text: "next", cache_control: CC }] },
+    { role: "system", content: [{ type: "text", text: DATE }] },
   ]);
 });
 
@@ -88,7 +89,7 @@ const fableLoop = [
 ];
 const readResult = { type: "tool_result", tool_use_id: "t1", content: "hello" };
 
-test("#41 Fable tool-result step: the date leaves the reminder and returns", () => {
+test("#41 Fable tool-result step: the date and the reminder stay trailing", () => {
   const toolStep = run(
     {
       messages: [
@@ -106,17 +107,23 @@ test("#41 Fable tool-result step: the date leaves the reminder and returns", () 
     [readResult],
   );
   assert.deepEqual(toolStep.result.report, {
-    applied: ["toolResultRestored", "dateLineRestored"],
+    applied: ["toolResultRestored", "breakpointPinned"],
     skipped: [],
   });
   assert.deepEqual((toolStep.body["messages"] as unknown[]).slice(1), [
-    { role: "system", content: `env\n\n${DATE}` },
+    { role: "system", content: "env" },
     fableLoop[2],
     { role: "user", content: [{ ...readResult, cache_control: CC }] },
-    { role: "system", content: [{ type: "text", text: BATCHING }] },
+    {
+      role: "system",
+      content: [
+        { type: "text", text: DATE },
+        { type: "text", text: BATCHING },
+      ],
+    },
   ]);
 
-  // The next user turn sends the date alone; both requests now share messages[1].
+  // The next user turn sends the date alone; both requests share messages[1] as the CLI built it.
   const userTurn = run(
     {
       messages: [
@@ -129,36 +136,41 @@ test("#41 Fable tool-result step: the date leaves the reminder and returns", () 
     },
     [{ type: "text", text: "next" }],
   );
-  assert.deepEqual(userTurn.result.report.applied, ["dateLineRestored", "reminderDropped"]);
+  assert.deepEqual(userTurn.result.report.applied, ["reminderDropped", "breakpointPinned"]);
   assert.deepEqual((userTurn.body["messages"] as unknown[])[1], (toolStep.body["messages"] as unknown[])[1]);
 });
 
-test("#41 a trailing message that does not lead with the date stays as built", () => {
-  const { result, body } = run(
+// #69: a long conversation that crosses midnight must keep its cached prefix.
+test("#69 a date change leaves the replayed prefix unchanged", () => {
+  const plain = (messages: unknown): unknown =>
+    JSON.parse(JSON.stringify(messages, (key, value: unknown) => (key === "cache_control" ? undefined : value)));
+  const date = (day: string) => ({
+    role: "system",
+    content: [{ type: "text", text: `Today's date is 2026-12-${day}.`, cache_control: CC }],
+  });
+  const step = run(
+    { messages: [...fableLoop, { role: "user", content: [readResult] }, date("11")] },
+    [readResult],
+  );
+  const next = run(
     {
       messages: [
         ...fableLoop,
         { role: "user", content: [readResult] },
-        {
-          role: "system",
-          content: [
-            { type: "text", text: BATCHING },
-            { type: "text", text: DATE, cache_control: CC },
-          ],
-        },
+        { role: "assistant", content: [{ type: "text", text: "hi" }] },
+        { role: "user", content: [{ type: "text", text: "next" }] },
+        date("12"),
       ],
     },
-    [readResult],
+    [{ type: "text", text: "next" }],
   );
-  assert.deepEqual(result.report.applied, ["breakpointPinned"]);
-  assert.deepEqual((body["messages"] as unknown[])[1], { role: "system", content: "env" });
-  assert.deepEqual((body["messages"] as unknown[])[4], {
-    role: "system",
-    content: [
-      { type: "text", text: BATCHING },
-      { type: "text", text: DATE },
-    ],
-  });
+  // The step's breakpoint is on its tool result, message 3.
+  const stepMessages = step.body["messages"] as Array<{ content: Array<Record<string, unknown>> }>;
+  assert.ok(stepMessages[3]?.content[0]?.["cache_control"]);
+  assert.deepEqual(
+    plain((next.body["messages"] as unknown[]).slice(0, 4)),
+    plain(stepMessages.slice(0, 4)),
+  );
 });
 
 const toolTurn = (results: unknown[]) => ({
@@ -217,7 +229,7 @@ test("#1 parallel results and user text: trailing CLI text is stripped", () => {
       { type: "text", text: "also" },
     ],
   );
-  assert.deepEqual(result.report.applied, ["toolResultRestored", "dateLineRestored"]);
+  assert.deepEqual(result.report.applied, ["toolResultRestored", "breakpointPinned"]);
   assert.deepEqual((body["messages"] as Array<{ content: unknown }>)[3]?.content, [
     { type: "tool_result", tool_use_id: "t1", content: "one" },
     { type: "tool_result", tool_use_id: "t2", content: "two" },

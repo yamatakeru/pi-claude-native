@@ -134,10 +134,26 @@ On Claude Code 2.1.322, the same kind of loopback capture ran through the provid
 
 The CLI enables the reminder by default only for models with the `fable_5_1_prompt_bundle` capability, which Fable 5.2 lacks. Anthropic can still enable it, and a second reminder (`tengu_gentle_parasol`), for any model through client data. With both forced on Fable 5.2 through their environment variables (`CLAUDE_CODE_TOASTY_THIMBLE`, `CLAUDE_CODE_GENTLE_PARASOL`), the CLI joined them into one block after the date, and the result matched Fable 5.1 before and after the change.
 
-Two options were considered:
+Two options were considered at the time:
 
-- **Move only the leading date block (adopted, as in Hermes).** It extends the existing step to the layout observed, and leaves the opening request and every other route as the CLI builds them. Hermes merged the same change ([hermes-official-plugins#253](https://github.com/NousResearch/hermes-official-plugins/pull/253)).
-- **Move the date out of the environment message instead (deferred).** First proposed in [hermes-official-plugins#243](https://github.com/NousResearch/hermes-official-plugins/issues/243), where Hermes did not adopt it and gave no reason. It would also keep the prefix across date changes and any later trailing layout, but changes the opening request and departs from Hermes; it is tracked in [#69](https://github.com/yamatakeru/pi-claude-native/issues/69).
+- **Move only the leading date block (adopted then, as in Hermes).** It extended the existing step to the layout observed, and left the opening request and every other route as the CLI builds them. Hermes merged the same change ([hermes-official-plugins#253](https://github.com/NousResearch/hermes-official-plugins/pull/253)).
+- **Move the date out of the environment message instead (deferred then).** First proposed in [hermes-official-plugins#243](https://github.com/NousResearch/hermes-official-plugins/issues/243), where Hermes did not adopt it and gave no reason. Superseded by the next section, which removes the date move altogether.
+
+#### Date line and date changes
+
+The date move above kept the environment message equal between requests on the same day, but put the date into it, so the first request after midnight missed everything after `messages[1]` ([#69](https://github.com/yamatakeru/pi-claude-native/issues/69)). On Claude Code 2.1.345, a loopback capture through the provider and a real CLI, with no upstream contact, covered Haiku 5.5, Sonnet 5.5, Sonnet 5, Opus 5.5, Fable 5.1, Fable 5.2 and Haiku 4.5. It recorded the body the CLI built and the body sent after the rewrite, for an opening request, a tool-result step, a second tool-result step, a later user turn, and a later user turn with an effort change. A date change was simulated with the child's `TZ`.
+
+- The opening request ends with the environment message, which carries the date. The relay already moves the opening's message breakpoint onto the user message, so the environment message is outside the opening's cached prefix.
+- From the second request on, the CLI sends the environment message without the date, and the date in a trailing system message (on Fable 5.1 tool-result steps, followed by the batching reminder).
+- With the date moved back, a request after the date change missed at the environment message on Haiku 5.5, Sonnet 5.5, Opus 5.5, Fable 5.1 and Fable 5.2. With the date left where the CLI puts it, every request's prefix through its message breakpoint replayed unchanged in the next on every route, on the same day and across the date change. The existing breakpoint step moves the CLI's marker off the trailing message. Every request kept at most four breakpoints.
+- With an effort change, the current level's statement is merged into the trailing date message, as Claude Code merges it into a system message already at that position ([ADR 0002](adr/0002-per-turn-effort-placement.md)).
+- Haiku 4.5 still misses once on call 2 (see Limits above), with or without the change.
+
+Three options were considered:
+
+- **Leave the date where the CLI puts it (adopted).** The relay no longer moves the date, so no request takes a shape the CLI does not build itself. This departs from Hermes, which keeps moving the date into the environment message; later Hermes fixes in this area need adapting rather than porting as they are. Each conversation misses the cache once after the update, because `messages[1]` loses the date.
+- **Strip the date from the opening's environment message and add a trailing date message (rejected).** Proposed in #69. The opening's environment message is not in its cached prefix, so the change gains nothing, and the opening would carry two system messages in a row, a layout the CLI does not send.
+- **Split the opening's environment message into two blocks, the date last (rejected).** Same reason: it changes the opening without changing what is cached.
 
 ### Artifact scratchpad line under the custom label
 
