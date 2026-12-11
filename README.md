@@ -27,9 +27,9 @@ Other Pi extensions that use a Claude subscription through Claude Code:
 
 ## Requirements
 
-- Pi. Verified with Pi 1.8.0.
+- Pi. Verified with Pi 1.9.1.
 - Node 20 or later for Node-based Pi installations and local development. Compiled Pi uses its bundled runtime.
-- Claude Code in the qualified range `>=2.1.300 <2.2.0` (see `QUALIFIED_CLI_RANGE` in `src/models.ts`). Verified with 2.1.335.
+- Claude Code in the qualified range `>=2.1.300 <2.2.0` (see `QUALIFIED_CLI_RANGE` in `src/models.ts`). Verified with 2.1.346.
 - A Claude paid plan. The free plan excludes the CLI.
 - A Claude Code login via `claude auth login`.
 
