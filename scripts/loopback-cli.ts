@@ -124,6 +124,14 @@ async function run(messages: Json[], options: { stripTextNotTyped?: boolean } = 
   return { final, bodies };
 }
 
+/** Text of the user messages in a Messages request body. */
+const userTexts = (body: Json | undefined): string[] =>
+  ((body?.["messages"] ?? []) as Array<{ role: string; content: string | Array<{ type: string; text?: string }> }>)
+    .filter((message) => message.role === "user")
+    .flatMap((message) => typeof message.content === "string"
+      ? [message.content]
+      : message.content.flatMap((block) => block.type === "text" && block.text !== undefined ? [block.text] : []));
+
 const withoutMetadata = (body: Json | undefined) => {
   const { metadata: _metadata, ...rest } = body ?? {};
   return JSON.stringify(rest);
@@ -143,13 +151,17 @@ async function reachesUpstreamAsText(messages: Json[], text: string): Promise<vo
   }
   if (bodies.length !== 1) fail(`${bodies.length} upstream requests, expected 1`);
   const body = JSON.stringify(bodies[0]);
-  if (!body.includes(JSON.stringify(text).slice(1, -1))) fail("the user text is missing from the request");
+  if (!userTexts(bodies[0]).some((t) => t.includes(text))) fail("no user message holds the text");
   if (body.includes(SECRET)) fail("the mentioned file was read into the request");
   if (/@-mentioned/.test(body)) fail("the request notes an @-mention");
   if (/slash command/i.test(body)) fail("the request notes a slash command");
 }
 
-/** `text_not_typed` must not change the request Claude Code sends (#115). */
+/**
+ * `text_not_typed` must not change the request Claude Code sends (#115).
+ * Bodies are compared as parsed JSON: the prompt cache depends on content,
+ * not on how the JSON is spaced.
+ */
 async function byteNeutral(messages: Json[]): Promise<void> {
   const marked = await run(messages);
   const plain = await run(messages, { stripTextNotTyped: true });
@@ -166,7 +178,7 @@ const toolCall = assistant([{ type: "toolCall", id: "toolu_a", name: "read", arg
 const scenarios: Record<string, () => Promise<void>> = {
   "mention": () => reachesUpstreamAsText([user(mention)], mention),
   "mention-replayed": () => reachesUpstreamAsText([user(mention), assistant([{ type: "text", text: "sure" }]), user("go on")], mention),
-  "cost": () => reachesUpstreamAsText([user("/cost of this design is too high, explain")], "/cost of this design"),
+  "cost": () => reachesUpstreamAsText([user("/cost of this design is too high, explain")], "/cost of this design is too high, explain"),
   "help": () => reachesUpstreamAsText([user("/help")], "/help"),
   "unknown-command": () => reachesUpstreamAsText([user("/foo bar")], "/foo bar"),
   "bytes-hello": () => byteNeutral([user("hello")]),

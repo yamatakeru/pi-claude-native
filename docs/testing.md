@@ -34,7 +34,7 @@ Each scenario prints `PASS` or `FAIL`; the command exits with 1 when any fails. 
 
 - `mention`, `mention-replayed`: `@/abs/path` in a final or replayed user message reaches upstream as text, with no file read and no note about a mention ([#115](https://github.com/yamatakeru/pi-claude-native/issues/115)).
 - `cost`, `help`, `unknown-command`: a user message starting with a built-in or unknown command reaches upstream as text, with no slash-command reminder.
-- `bytes-hello`, `bytes-history`, `bytes-tool-result`: the upstream request is byte-identical with and without `text_not_typed`, apart from `metadata`.
+- `bytes-hello`, `bytes-history`, `bytes-tool-result`: the upstream request is identical with and without `text_not_typed`, apart from `metadata`, compared as parsed JSON.
 
 Run them when a Claude Code update is recorded under [Verified environments](#verified-environments), before a release, and in pull requests that change user frames or the upstream request.
 
