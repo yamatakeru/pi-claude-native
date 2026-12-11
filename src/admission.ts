@@ -18,6 +18,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { Socket } from "node:net";
 import { deepClone, isRecord } from "./types.js";
 import type { NativeAssistantMessage, NativeUsage } from "./types.js";
+import type { JsonValue } from "@earendil-works/pi-ai/compat";
 
 import { upstreamAgent } from "./upstream-agent.js";
 
@@ -33,6 +34,48 @@ const DELTA_FIELDS = new Map<unknown, "text" | "thinking" | "signature">([
   ["thinking_delta", "thinking"],
   ["signature_delta", "signature"],
 ]);
+
+/** JSON's short escapes for control characters; the rest become `\u00XX`. */
+const CONTROL_ESCAPES: Record<string, string> = { "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r" };
+
+/**
+ * Escape raw control characters (U+0000 to U+001F) inside JSON strings, the
+ * leniency of Python's `json.loads(strict=False)`. Characters outside strings
+ * are left alone, so JSON that is otherwise invalid or cut off still fails.
+ */
+function escapeControlCharsInStrings(raw: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (const ch of raw) {
+    if (inString && !escaped && ch < " ") {
+      out += CONTROL_ESCAPES[ch] ?? `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`;
+      continue;
+    }
+    if (escaped) escaped = false;
+    else if (inString && ch === "\\") escaped = true;
+    else if (ch === '"') inString = !inString;
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * Parse streamed tool input. The API can stream a raw control character, such
+ * as a tab, inside an argument string, which strict `JSON.parse` rejects; such
+ * input is parsed again with those characters escaped. A no-argument tool call
+ * streams one input_json_delta with empty partial_json.
+ */
+export function parseStreamedToolInput(raw: string): JsonValue {
+  if (!raw.trim()) return {};
+  try {
+    return JSON.parse(raw) as JsonValue;
+  } catch (error) {
+    const escaped = escapeControlCharsInStrings(raw);
+    if (escaped === raw) throw error;
+    return JSON.parse(escaped) as JsonValue;
+  }
+}
 
 /** Reconstructed upstream assistant message from the SSE stream. */
 export class SseCapture {
@@ -139,8 +182,7 @@ export class SseCapture {
       this.arguments.delete(index);
       const block = this.message.content[index] as Record<string, unknown>;
       try {
-        // A no-argument tool call streams one input_json_delta with empty partial_json.
-        block["input"] = raw.trim() ? JSON.parse(raw) : {};
+        block["input"] = parseStreamedToolInput(raw);
       } catch {
         this.cut.add(index);
       }

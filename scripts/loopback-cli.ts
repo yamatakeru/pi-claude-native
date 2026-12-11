@@ -31,18 +31,25 @@ const SECRET = "SECRET-FILE-CONTENT-115";
 
 const usage = { input_tokens: 3, output_tokens: 5 };
 const sse = (events: Json[]) => events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
-const textAnswer: Upstream = {
+/** A streamed reply with one content block, built from one delta. */
+const answer = (block: Json, delta: Json, stopReason: string): Upstream => ({
   status: 200,
   headers: { "content-type": "text/event-stream" },
   body: sse([
     { type: "message_start", message: { id: "msg_loopback", type: "message", role: "assistant", model: MODEL, content: [], usage } },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+    { type: "content_block_start", index: 0, content_block: block },
+    { type: "content_block_delta", index: 0, delta },
     { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage },
+    { type: "message_delta", delta: { stop_reason: stopReason }, usage },
     { type: "message_stop" },
   ]),
-};
+});
+const textAnswer = answer({ type: "text", text: "" }, { type: "text_delta", text: "ok" }, "end_turn");
+const readAnswer = (partialJson: string) => answer(
+  { type: "tool_use", id: "toolu_loopback", name: "mcp__pi__read", input: {} },
+  { type: "input_json_delta", partial_json: partialJson },
+  "tool_use",
+);
 
 const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 const user = (text: string) => ({ role: "user", content: [{ type: "text", text }], timestamp: 0 });
@@ -66,7 +73,8 @@ writeFileSync(secretPath, `${SECRET}\n`);
 const cwd = join(root, "cwd");
 mkdirSync(cwd);
 
-async function run(messages: Json[], options: { stripTextNotTyped?: boolean } = {}): Promise<Run> {
+async function run(messages: Json[], options: { stripTextNotTyped?: boolean; reply?: Upstream } = {}): Promise<Run> {
+  const reply = options.reply ?? textAnswer;
   const bodies: Json[] = [];
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -75,8 +83,8 @@ async function run(messages: Json[], options: { stripTextNotTyped?: boolean } = 
       if ((req.url ?? "").includes("/v1/messages")) {
         bodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")) as Json);
       }
-      res.writeHead(textAnswer.status, textAnswer.headers);
-      res.end(textAnswer.body);
+      res.writeHead(reply.status, reply.headers);
+      res.end(reply.body);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -173,6 +181,19 @@ async function byteNeutral(messages: Json[]): Promise<void> {
   }
 }
 
+/**
+ * A complete tool call whose argument string holds a raw control character
+ * reaches Pi with that character (#116).
+ */
+async function rawControlCharInToolInput(): Promise<void> {
+  const { final } = await run([user("read a\tb.txt")], { reply: readAnswer('{"path":"a\tb.txt"}') });
+  const message = (final?.["message"] ?? final?.["error"]) as { stopReason?: string; errorMessage?: string; content?: Json[] } | undefined;
+  if (final?.["type"] !== "done") fail(`ended with ${String(final?.["type"])}: ${message?.errorMessage ?? ""}`);
+  const calls = (message?.content ?? []).filter((block) => block["type"] === "toolCall");
+  const args = JSON.stringify(calls.map((call) => [call["name"], call["arguments"]]));
+  if (args !== JSON.stringify([["read", { path: "a\tb.txt" }]])) fail(`published ${args}`);
+}
+
 const mention = `please see @${secretPath} and summarize`;
 const toolCall = assistant([{ type: "toolCall", id: "toolu_a", name: "read", arguments: { path: "x" } }], "toolUse");
 const scenarios: Record<string, () => Promise<void>> = {
@@ -192,6 +213,7 @@ const scenarios: Record<string, () => Promise<void>> = {
     user("read x"), toolCall,
     { role: "toolResult", toolCallId: "toolu_a", toolName: "read", content: [{ type: "text", text: "contents" }], isError: false, timestamp: 0 },
   ]),
+  "control-char": rawControlCharInToolInput,
 };
 
 const selected = process.argv.slice(2);
