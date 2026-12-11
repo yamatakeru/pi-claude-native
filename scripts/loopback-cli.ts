@@ -183,7 +183,7 @@ const scenarios: Record<string, () => Promise<void>> = {
 };
 
 const selected = process.argv.slice(2);
-const unknown = selected.filter((name) => !(name in scenarios));
+const unknown = selected.filter((name) => !Object.hasOwn(scenarios, name));
 if (unknown.length > 0) {
   console.error(`Unknown scenario: ${unknown.join(", ")}. Scenarios: ${Object.keys(scenarios).join(", ")}`);
   process.exit(2);
