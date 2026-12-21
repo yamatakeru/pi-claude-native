@@ -33,7 +33,8 @@ Maintainer pull requests remain available for branch review and CI.
   `CLAUDE_CODE_*` variables the child receives, `isUsingOverage`, `unifiedWindows`, or the
   setting that decides whether replayed thinking is sent (`CLAUDE_CODE_RUSTLING_PIXEL`,
   `tengu_rustling_pixel`), or the switch for Claude Code's replayed-thinking probe
-  (`CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE`).
+  (`CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE`), or the response header that reports
+  replayed thinking behind a changed history (`anthropic-thinking-prefix-mismatch`).
 - A report about the SDK, `claude -p`, or headless use that also discusses metering. Reports
   about the desktop app, VS Code, Cowork, and other clients stay out of this group.
 

@@ -154,6 +154,10 @@ async function executeCall(
         upstreamStatus: relay?.status ?? null,
         upstreamRequests: relay?.admitted ?? 0,
         blockedRequests: relay?.denied ?? 0,
+        // Requests to paths under /v1/messages/, which the relay does not forward (#133).
+        rejectedSubpaths: relay?.rejectedSubpaths ?? 0,
+        // Set when Anthropic found replayed thinking behind a changed history (#127).
+        thinkingPrefixMismatch: relay?.thinkingPrefixMismatch ? { ...relay.thinkingPrefixMismatch } : null,
         relayFailure: relay?.failure ? deepClone(relay.failure) : null,
         nativeContext: nativeContext
           ? { applied: [...nativeContext.applied], skipped: [...nativeContext.skipped] }
@@ -227,7 +231,7 @@ async function executeCall(
     const requestNativeModelId = nativeModel(model.id, model.contextWindow);
     nativeModelId = requestNativeModelId;
     const plan = planRequest(model, context, options, mergedEnv, requestNativeModelId);
-    const { systemPrompt, build, nativeTranscript, frames, turnEfforts } = plan;
+    const { systemPrompt, build, nativeTranscript, frames, turnEfforts, startDate } = plan;
     replayAdjustments = plan.replayAdjustments;
     measurements.setReplayFrameCount(frames.length);
     measurements.mark("historyPrepared");
@@ -279,7 +283,7 @@ async function executeCall(
     const queried = frames[frames.length - 1]?.message.content ?? [];
     relay = await deps.createRelay(upstream, timeoutMs, {
       transformRequest: (raw: Buffer) => {
-        const rewrite = rewriteNativeRequest(raw, queried, nativeTranscript, efforts);
+        const rewrite = rewriteNativeRequest(raw, queried, nativeTranscript, efforts, startDate);
         nativeContext = rewrite.nativeContext;
         return rewrite.body;
       },

@@ -13,18 +13,20 @@ const CC = { type: "ephemeral", ttl: "1h" } as const;
 const REMINDER = "<system-reminder>session context</system-reminder>";
 const DATE = "Today's date is 2026-10-22.";
 
-function run(body: unknown, queried: NativeContentBlock[]) {
+function run(body: unknown, queried: NativeContentBlock[], startDate?: string) {
   const raw = Buffer.from(JSON.stringify(body));
-  const rewrite = rewriteNativeRequest(raw, queried);
+  const rewrite = rewriteNativeRequest(raw, queried, undefined, undefined, startDate);
   const result = { body: rewrite.body, report: rewrite.nativeContext };
   return { raw, result, body: JSON.parse(result.body.toString()) as Record<string, unknown> };
 }
 
-test("#1 opening request: CLI text moves behind the queried frame", () => {
+const START = "2026-10-20";
+const STARTED = { type: "text", text: `This conversation started on ${START}. Today's date may be later.` };
+
+test("#1 opening request without an environment message: CLI text moves behind the queried frame", () => {
   const { result, body } = run(
     {
       messages: [
-        { role: "system", content: `env\n\n${DATE}` },
         {
           role: "user",
           content: [
@@ -38,7 +40,6 @@ test("#1 opening request: CLI text moves behind the queried frame", () => {
   );
   assert.deepEqual(result.report, { applied: ["openingReordered"], skipped: [] });
   assert.deepEqual(body["messages"], [
-    { role: "system", content: `env\n\n${DATE}` },
     {
       role: "user",
       content: [
@@ -140,38 +141,90 @@ test("#41 Fable tool-result step: the date and the reminder stay trailing", () =
   assert.deepEqual((userTurn.body["messages"] as unknown[])[1], (toolStep.body["messages"] as unknown[])[1]);
 });
 
-// #69: a long conversation that crosses midnight must keep its cached prefix.
-test("#69 a date change leaves the replayed prefix unchanged", () => {
-  const plain = (messages: unknown): unknown =>
-    JSON.parse(JSON.stringify(messages, (key, value: unknown) => (key === "cache_control" ? undefined : value)));
-  const date = (day: string) => ({
-    role: "system",
-    content: [{ type: "text", text: `Today's date is 2026-12-${day}.`, cache_control: CC }],
-  });
+// #127: replayed thinking stays valid only while everything before it does;
+// #69: the prompt cache survives midnight. Claude Code 2.1.354's shapes.
+test("#127 each request starts with the whole previous one, across a date change", () => {
+  const today = (day: string) => `Today's date is 2026-10-${day}.`;
+  const opening = run(
+    {
+      messages: [
+        { role: "user", content: [{ type: "text", text: REMINDER }, { type: "text", text: "read" }] },
+        { role: "system", content: [{ type: "text", text: `env\n\n${today("22")}`, cache_control: CC }], output_config: { effort: "high" } },
+      ],
+    },
+    [{ type: "text", text: "read" }],
+    START,
+  );
+  const environment = { role: "system", content: "env", output_config: { effort: "high" } };
+  const loop = [{ role: "user", content: [{ type: "text", text: "read" }] }, environment, fableLoop[2]];
   const step = run(
-    { messages: [...fableLoop, { role: "user", content: [readResult] }, date("11")] },
+    {
+      messages: [
+        ...loop,
+        { role: "user", content: [{ ...readResult, content: `hello${REMINDER}` }] },
+        { role: "system", content: [{ type: "text", text: today("22"), cache_control: CC }, { type: "text", text: BATCHING }] },
+      ],
+    },
     [readResult],
+    START,
   );
   const next = run(
     {
       messages: [
-        ...fableLoop,
+        ...loop,
         { role: "user", content: [readResult] },
         { role: "assistant", content: [{ type: "text", text: "hi" }] },
-        { role: "user", content: [{ type: "text", text: "next" }] },
-        date("12"),
+        { role: "user", content: [{ type: "text", text: REMINDER }, { type: "text", text: "next" }] },
+        { role: "system", content: [{ type: "text", text: today("23"), cache_control: CC }] },
       ],
     },
     [{ type: "text", text: "next" }],
+    START,
   );
-  // The step's breakpoint is on its tool result, message 3.
-  const stepMessages = step.body["messages"] as Array<{ content: Array<Record<string, unknown>> }>;
-  assert.ok(stepMessages[3]?.content[0]?.["cache_control"]);
-  assert.deepEqual(
-    plain((next.body["messages"] as unknown[]).slice(0, 4)),
-    plain(stepMessages.slice(0, 4)),
-  );
+  const [first, second, third] = [opening, step, next].map(({ body }) =>
+    JSON.parse(JSON.stringify(body["messages"], (key, value: unknown) => (key === "cache_control" ? undefined : value))) as unknown[]);
+  assert.deepEqual(first, [loop[0], { ...environment, content: [{ type: "text", text: "env" }, STARTED] }]);
+  assert.deepEqual(second!.slice(0, first!.length), first);
+  assert.deepEqual(third!.slice(0, second!.length), second);
+  assert.equal(third!.length, second!.length + 2);
+  assert.deepEqual(opening.result.report.applied, ["reminderDropped", "breakpointPinned", "startDateStated"]);
+  assert.deepEqual(step.result.report.applied, ["toolResultRestored", "breakpointPinned", "startDateStated", "trailingContextDropped", "stepReminderDropped"]);
+  assert.deepEqual(next.result.report.applied.slice(-1), ["trailingContextDropped"]);
 });
+
+test("#127 a date in its own reminder tags is replaced too", () => {
+  const environment = `<system-reminder>\nenv\n</system-reminder>`;
+  const { body } = run(
+    {
+      messages: [
+        { role: "user", content: [{ type: "text", text: "read", cache_control: CC }] },
+        { role: "system", content: `${environment}\n\n<system-reminder>\n${DATE}\n</system-reminder>` },
+      ],
+    },
+    [{ type: "text", text: "read" }],
+    START,
+  );
+  assert.deepEqual((body["messages"] as unknown[])[1], { role: "system", content: [{ type: "text", text: environment }, STARTED] });
+});
+
+for (const [name, trailing] of [
+  ["carries a setting", { role: "system", content: [{ type: "text", text: DATE }], output_config: { effort: "low" } }],
+  ["does not start with the date", { role: "system", content: "Unrelated instruction that must remain." }],
+  ["only mentions the date", { role: "system", content: [{ type: "text", text: `${DATE} is what the user said.` }] }],
+  ["has the date after other text", { role: "system", content: [{ type: "text", text: "Instruction." }, { type: "text", text: DATE }] }],
+  ["holds a block that is not text", { role: "system", content: [{ type: "text", text: DATE }, { type: "tool_removal", tool: { type: "tool_reference", name: "x" } }] }],
+] as const) {
+  test(`#127 a trailing message that ${name} stays and is reported`, () => {
+    const { result, body } = run(
+      { messages: [...fableLoop, { role: "user", content: [readResult] }, trailing] },
+      [readResult],
+      START,
+    );
+    assert.ok(!result.report.applied.includes("trailingContextDropped"));
+    assert.deepEqual(result.report.skipped, ["trailing system message not recognized"]);
+    assert.deepEqual((body["messages"] as unknown[]).at(-1), trailing);
+  });
+}
 
 const toolTurn = (results: unknown[]) => ({
   messages: [

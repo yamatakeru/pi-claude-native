@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
-import { AdmissionRelay } from "../src/admission.ts";
+import { AdmissionRelay, parsePrefixMismatch } from "../src/admission.ts";
 import { NATIVE_TOOL_CHANGES_BETA } from "../src/transcript.ts";
 
 test("admits one upstream request and applies the tool-change beta and rewrite", async (t) => {
@@ -167,4 +167,51 @@ test("denies a retry after any other failure, and a second 401", async (t) => {
   assert.equal(relay.admitted, 2);
   assert.equal(relay.status, 401);
   assert.equal(relay.denied, 1);
+});
+
+test("parses only plain identifiers from the prefix-mismatch header", () => {
+  assert.equal(parsePrefixMismatch(undefined), null);
+  assert.deepEqual(
+    parsePrefixMismatch("kind=blocks_modified; pattern=tool_results_rewritten; block=messages.5.content.0; note=x"),
+    { kind: "blocks_modified", pattern: "tool_results_rewritten", block: "messages.5.content.0" },
+  );
+  assert.deepEqual(parsePrefixMismatch("kind=free text here; block=" + "a".repeat(81)), { kind: null, pattern: null, block: null });
+});
+
+test("counts rejected subpaths of its own route and reports only the retry's mismatch header", async (t) => {
+  let answers = 0;
+  const upstream = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      answers += 1;
+      if (answers === 1) {
+        response.writeHead(401, { "content-type": "application/json", "anthropic-thinking-prefix-mismatch": "kind=first" });
+        response.end('{"type":"error","error":{"type":"authentication_error","message":"expired"}}');
+      } else {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end('data: {"type":"message_stop"}\n\n');
+      }
+    });
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => upstream.close(() => resolve())));
+  const address = upstream.address();
+  assert.ok(address && typeof address !== "string");
+  const relay = await AdmissionRelay.create(`http://127.0.0.1:${address.port}`, 5_000);
+  t.after(() => relay.close());
+  const post = async (url: string): Promise<number> => {
+    const response = await fetch(url, { method: "POST", body: "{}" });
+    await response.text();
+    return response.status;
+  };
+
+  assert.equal(await post(`${relay.url}/v1/messages/threads/abc/messages?beta=true`), 404);
+  assert.equal(await post(`${new URL(relay.url).origin}/admit/${"x".repeat(43)}/v1/messages/threads`), 404);
+  assert.equal(relay.rejectedSubpaths, 1);
+  assert.equal(relay.admitted, 0);
+
+  assert.equal(await post(`${relay.url}/v1/messages`), 401);
+  assert.deepEqual(relay.thinkingPrefixMismatch, { kind: "first", pattern: null, block: null });
+  assert.equal(await post(`${relay.url}/v1/messages`), 200);
+  assert.equal(relay.thinkingPrefixMismatch, null);
 });

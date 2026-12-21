@@ -1,12 +1,12 @@
 /**
- * Replay-stable native request context. The CLI adds per-request context
- * (its session reminder, the split-out date line) and puts its message
- * breakpoint on it; none of it recurs in the next request. This restores the
- * invariant that request N's prefix through its message breakpoint starts
- * request N+1. Exact matches only; otherwise the body forwards as built.
- * The date line stays where the CLI puts it, so the environment message never
- * depends on the date (#69). Ported from the Hermes reference relay, which
- * moves the date back into the environment message; see docs/architecture.md.
+ * Replay-stable native request context. The CLI adds per-request context (its
+ * session reminder, today's date, per-step reminders) and puts its message
+ * breakpoint on it; none of it recurs in the next request. This keeps the
+ * conversation append-only: request N+1 starts with all of request N, which
+ * both the prompt cache and Anthropic's prefix check on replayed thinking
+ * need (docs/adr/0005-append-only-requests.md). Exact matches only; otherwise
+ * the body forwards as built. Ported from the Hermes reference relay, which
+ * instead moves today's date into the environment message.
  */
 
 import { isDeepStrictEqual as deepEqual } from "node:util";
@@ -21,6 +21,9 @@ export type NativeContextStep =
   | "reminderDropped"
   | "openingReordered"
   | "breakpointPinned"
+  | "trailingContextDropped"
+  | "stepReminderDropped"
+  | "startDateStated"
   | "turnStartMarked"
   | "turnEffortsPlaced";
 
@@ -29,6 +32,7 @@ export type NativeContextSkip =
   | "queried frame is empty"
   | "queried tool results not uniquely matched"
   | "rewrite failed"
+  | "trailing system message not recognized"
   | "turn efforts: no per-turn statement from the CLI"
   | "turn efforts: assistant messages do not match the replay";
 
@@ -43,6 +47,10 @@ const UNCACHEABLE = new Set(["thinking", "redacted_thinking"]);
 // breakpoint, itself included, and allows this many breakpoints per request.
 const LOOKBACK = 20;
 const MAX_BREAKPOINTS = 4;
+// The only CLI text matched by wording; on Sonnet 5 it has its own reminder tags.
+const DATE = String.raw`(?:Today's date is \d{4}-\d{2}-\d{2}\.|<system-reminder>\nToday's date is \d{4}-\d{2}-\d{2}\.\n</system-reminder>)`;
+const DATE_LINE = new RegExp(`(?:^|\\n\\n)${DATE}$`);
+const DATE_FIRST = new RegExp(`^${DATE}(?=$|\\n\\n)`);
 
 function plain(block: unknown): unknown {
   if (!isRecord(block)) return block;
@@ -72,6 +80,17 @@ function lastAssistant(messages: Message[]): number {
     if (messages[i]?.role === "assistant") return i;
   }
   return -1;
+}
+
+/**
+ * The CLI's environment message: the system message it puts before the first
+ * reply. Routes without one, such as Haiku 4.5, carry that text in the first
+ * user message; they have no prefix check, and their context stays as built.
+ */
+function environmentMessage(messages: Message[]): Message | undefined {
+  const system = messages.findIndex((message) => message.role === "system");
+  const reply = messages.findIndex((message) => message.role === "assistant");
+  return system >= 0 && (reply < 0 || system < reply) ? messages[system] : undefined;
 }
 
 interface Position {
@@ -263,10 +282,11 @@ function restoreQueriedTurn(
   return "restored";
 }
 
-/** A continuous native session carries this context once; replay would repeat it. */
+/** A continuous native session carries this context once; replay would repeat it, and replays it nowhere. */
 function dropReminder(messages: Message[], queried: Block[]): boolean {
   if (!queried.some((block) => block["type"] !== "tool_result")) return false;
-  if (lastAssistant(messages) < 0) return false;
+  // Without an environment message, the opening's text also holds the environment.
+  if (lastAssistant(messages) < 0 && !environmentMessage(messages)) return false;
   const newest = [...messages].reverse().find((message) => message.role === "user");
   const blocks = newest?.content;
   if (!Array.isArray(blocks)) return false;
@@ -335,6 +355,47 @@ function pinBreakpoint(
   for (const p of after) delete p.block["cache_control"];
   if (!("cache_control" in target.block)) target.block["cache_control"] = moved;
   return { target, pinned: true };
+}
+
+/**
+ * Drop the CLI's trailing system message: today's date, and on some models a
+ * per-step reminder after it. The next request has neither, so keeping either
+ * would invalidate the thinking written after it. The reminder is not matched
+ * by wording, because Anthropic can change it remotely; it is reported. Runs
+ * after the marker has moved to replayed content. A message that does not
+ * start with the date, or holds a marker or a setting, is left as built.
+ */
+function dropTrailingContext(messages: Message[], report: NativeContextReport): void {
+  const last = messages[messages.length - 1];
+  if (last?.role !== "system" || last === environmentMessage(messages)) return;
+  const content = last.content;
+  const first = Array.isArray(content) ? (content[0] as Block | undefined)?.["text"] : content;
+  const date = typeof first === "string" ? DATE_FIRST.exec(first)?.[0] : undefined;
+  if (date === undefined || joinedText(content) === null || Object.keys(last).length !== 2) {
+    report.skipped.push("trailing system message not recognized");
+    return;
+  }
+  messages.pop();
+  report.applied.push("trailingContextDropped");
+  if (joinedText(content) !== date) report.applied.push("stepReminderDropped");
+}
+
+/**
+ * End the environment message with the day the conversation started, in the
+ * same form on every request. The opening's own date line is removed: it is
+ * missing from the next request, and it would change at midnight (#69).
+ */
+function stateStartDate(messages: Message[], startDate: string): boolean {
+  const environment = environmentMessage(messages);
+  if (!environment || joinedText(environment.content) === null) return false;
+  const content = environment.content;
+  // joinedText accepts only a string or bare text blocks.
+  const blocks = (typeof content === "string" ? [{ type: "text", text: content }] : content) as Array<{ type: "text"; text: string }>;
+  const final = blocks[blocks.length - 1];
+  if (final) final.text = final.text.replace(DATE_LINE, "");
+  blocks.push({ type: "text", text: `This conversation started on ${startDate}. Today's date may be later.` });
+  environment.content = blocks.filter((block) => block.text !== "");
+  return true;
 }
 
 /** Every breakpoint the API counts, nested and top-level ones included. */
@@ -410,10 +471,13 @@ function keepTurnMark(body: Record<string, unknown>, messages: Message[], target
 /**
  * Stabilize a parsed Messages request in place. Steps that do not match
  * exactly leave the body as the CLI built it; the report lists what applied.
+ * `startDate` is the conversation's first day; without it the CLI's date
+ * stays as built, and the request is not append-only.
  */
 export function stabilizeNativeRequest(
   body: Record<string, unknown>,
   queried: readonly NativeContentBlock[],
+  startDate?: string,
 ): NativeContextReport {
   const report: NativeContextReport = { applied: [], skipped: [] };
   const messages = body["messages"];
@@ -438,5 +502,10 @@ export function stabilizeNativeRequest(
   const { target, pinned } = pinBreakpoint(messages, frame);
   if (pinned) report.applied.push("breakpointPinned");
   if (target && keepTurnMark(body, messages, target)) report.applied.push("turnStartMarked");
+  // Both or neither: the model keeps today's date unless it gets the start date.
+  if (startDate !== undefined && stateStartDate(messages, startDate)) {
+    report.applied.push("startDateStated");
+    dropTrailingContext(messages, report);
+  }
   return report;
 }

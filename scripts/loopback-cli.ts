@@ -18,15 +18,19 @@ import type { AddressInfo } from "node:net";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { defaultDeps, streamClaudeNative, type CallDeps } from "../src/stream.ts";
 import { PROVIDER_ID } from "../src/models.ts";
 import { CONFLICTING_BACKEND_VARS } from "../src/request.ts";
 
 type Json = Record<string, unknown>;
 interface Upstream { status: number; headers: Record<string, string>; body: string }
-interface Run { final: Json | undefined; bodies: Json[] }
+/** `bodies` reached the upstream; `built` is what Claude Code sent the relay, before the rewrite. */
+interface Run { final: Json | undefined; bodies: Json[]; built: Json[] }
 
 const MODEL = "claude-haiku-4-5";
+/** When every conversation here started. */
+const STARTED = Date.UTC(2026, 11, 1, 12);
 const SECRET = "SECRET-FILE-CONTENT-115";
 
 const usage = { input_tokens: 3, output_tokens: 5 };
@@ -44,6 +48,30 @@ const answer = (block: Json, delta: Json, stopReason: string): Upstream => ({
     { type: "message_stop" },
   ]),
 });
+/** The thinking block of reply `n`, as the next requests must replay it. */
+const thinkingBlock = (n: number): Json => ({ type: "thinking", thinking: `thought ${n}`, signature: `c2lnbmF0dXJl${n}` });
+/** A reply of signed thinking and one more block, as the model that wrote it streams them. */
+const thinkingAnswer = (model: string, n: number, block: Json): Upstream => {
+  const isCall = block["type"] === "tool_use";
+  return {
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+    body: sse([
+      { type: "message_start", message: { id: `msg_${n}`, type: "message", role: "assistant", model, content: [], usage } },
+      { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: thinkingBlock(n)["thinking"] } },
+      { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: thinkingBlock(n)["signature"] } },
+      { type: "content_block_stop", index: 0 },
+      { type: "content_block_start", index: 1, content_block: isCall ? { ...block, input: {} } : { ...block, text: "" } },
+      { type: "content_block_delta", index: 1, delta: isCall
+        ? { type: "input_json_delta", partial_json: JSON.stringify(block["input"]) }
+        : { type: "text_delta", text: block["text"] } },
+      { type: "content_block_stop", index: 1 },
+      { type: "message_delta", delta: { stop_reason: isCall ? "tool_use" : "end_turn" }, usage },
+      { type: "message_stop" },
+    ]),
+  };
+};
 const textAnswer = answer({ type: "text", text: "" }, { type: "text_delta", text: "ok" }, "end_turn");
 const readAnswer = (partialJson: string, name = "mcp__pi__read") => answer(
   { type: "tool_use", id: "toolu_loopback", name, input: {} },
@@ -52,9 +80,9 @@ const readAnswer = (partialJson: string, name = "mcp__pi__read") => answer(
 );
 
 const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-const user = (text: string) => ({ role: "user", content: [{ type: "text", text }], timestamp: 0 });
+const user = (text: string) => ({ role: "user", content: [{ type: "text", text }], timestamp: STARTED });
 const assistant = (content: Json[], stopReason = "stop") => ({
-  role: "assistant", content, api: "claude-native", provider: PROVIDER_ID, model: MODEL, usage: zero, stopReason, timestamp: 0,
+  role: "assistant", content, api: "claude-native", provider: PROVIDER_ID, model: MODEL, usage: zero, stopReason, timestamp: STARTED,
 });
 const tools = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }];
 
@@ -80,11 +108,14 @@ interface RunOptions {
   model?: Json;
   /** The child's time zone, which sets the date Claude Code writes. */
   tz?: string;
+  /** Pi's thinking level; "medium" by default on a reasoning model. */
+  reasoning?: string;
 }
 
 async function run(messages: Json[], options: RunOptions = {}): Promise<Run> {
   const reply = options.reply ?? textAnswer;
   const bodies: Json[] = [];
+  const built: Json[] = [];
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
@@ -102,6 +133,13 @@ async function run(messages: Json[], options: RunOptions = {}): Promise<Run> {
     ...defaultDeps,
     makeRequestDir: () => mkdtempSync(join(root, "request-")),
     childCwd: () => cwd,
+    createRelay: (upstream, timeoutMs, relayOptions) => defaultDeps.createRelay(upstream, timeoutMs, {
+      ...relayOptions,
+      transformRequest: (raw) => {
+        built.push(JSON.parse(raw.toString("utf8")) as Json);
+        return relayOptions?.transformRequest?.(raw) ?? raw;
+      },
+    }),
     spawn: (spawnOptions) => {
       const child = defaultDeps.spawn(spawnOptions);
       if (options.stripTextNotTyped) {
@@ -131,7 +169,7 @@ async function run(messages: Json[], options: RunOptions = {}): Promise<Run> {
       PI_CLAUDE_NATIVE_CONFIG_DIR: join(root, "config"),
       ...(options.tz ? { TZ: options.tz } : {}),
     },
-    ...(model.reasoning ? { reasoning: "medium" } : {}),
+    ...(model.reasoning ? { reasoning: options.reasoning ?? "medium" } : {}),
   } as any, deps);
   let final: Json | undefined;
   try {
@@ -141,7 +179,7 @@ async function run(messages: Json[], options: RunOptions = {}): Promise<Run> {
   } finally {
     server.close();
   }
-  return { final, bodies };
+  return { final, bodies, built };
 }
 
 /** Text of the user messages in a Messages request body. */
@@ -206,63 +244,94 @@ async function rawControlCharInToolInput(): Promise<void> {
   if (args !== JSON.stringify([["read", { path: "a\tb.txt" }]])) fail(`published ${args}`);
 }
 
-/** The last message cache breakpoint, as [message, block]. */
-function lastMessageMark(body: Json): [number, number] | undefined {
-  let mark: [number, number] | undefined;
-  (body["messages"] as Json[]).forEach((message, i) => {
-    const content = message["content"];
-    if (Array.isArray(content)) {
-      content.forEach((block: Json, j) => { if (block["cache_control"]) mark = [i, j]; });
-    } else if (message["cache_control"]) {
-      mark = [i, 0];
-    }
-  });
-  return mark;
+/**
+ * `system`, `tools` and messages as Anthropic's prefix check compares them:
+ * cache markers and request-level settings do not count, and string content
+ * equals one text block. A message's own `output_config` does count.
+ */
+function comparable(body: Json): { head: unknown; messages: Json[] } {
+  const plain = JSON.parse(JSON.stringify(body, (key, value: unknown) => (key === "cache_control" ? undefined : value))) as Json;
+  const messages = (plain["messages"] as Json[]).map((message) => typeof message["content"] === "string"
+    ? { ...message, content: [{ type: "text", text: message["content"] }] }
+    : message);
+  return { head: { system: plain["system"], tools: plain["tools"] }, messages };
 }
 
-/** Tools, system and messages through [message, block], without markers. */
-function prefixThrough(body: Json, [i, j]: [number, number]): string {
-  const messages = (body["messages"] as Json[]).slice(0, i + 1).map((message, k) => {
-    const content = typeof message["content"] === "string"
-      ? [{ type: "text", text: message["content"] }]
-      : (message["content"] as Json[]);
-    return { ...message, content: k === i ? content.slice(0, j + 1) : content };
-  });
-  return JSON.stringify({ tools: body["tools"], system: body["system"], messages }, (key, value: unknown) =>
-    key === "cache_control" ? undefined : value);
-}
-
-// Haiku 5.5 sends an environment system message, which holds the date on the
-// opening request; Haiku 4.5, the default above, does not.
-const HAIKU_5_5 = {
-  id: "claude-haiku-5-5", reasoning: true,
-  thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" },
-};
+/** The content blocks of every message of one type. */
+const blocksOf = (messages: Json[], type: string): Json[] => messages
+  .flatMap((message) => Array.isArray(message["content"]) ? (message["content"] as Json[]) : [])
+  .filter((block) => block["type"] === type);
 
 /**
- * A conversation that crosses midnight keeps its cache: a tool-result step on
- * one date, then the next user turn on the next. The step's prefix through
- * its message breakpoint must start the next request (#69).
+ * One conversation, request by request: each must start with the whole
+ * previous request, or replayed thinking becomes invalid and the cache misses
+ * (#127, #69). It covers tool results, new user turns, a date change, an
+ * effort change, and an instruction update with an added tool. On a model
+ * without mid-conversation tool changes, that update must change `system` and
+ * `tools` once, and nothing else.
  */
-async function dateChange(): Promise<void> {
-  const step = [
-    user("read x"),
-    assistant([{ type: "toolCall", id: "toolu_a", name: "read", arguments: { path: "x" } }], "toolUse"),
-    { role: "toolResult", toolCallId: "toolu_a", toolName: "read", content: [{ type: "text", text: "contents" }], isError: false, timestamp: 0 },
-  ];
+async function appendOnly(id: string, toolChanges: boolean): Promise<void> {
+  const model = {
+    id, reasoning: true, contextWindow: 1_000_000, ...(toolChanges ? { compat: { supportsMidConvoToolChanges: true } } : {}),
+    thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" },
+  };
   // UTC-11 and UTC+14 are on different dates at any moment.
-  const before = await run(step, { model: HAIKU_5_5, tz: "Pacific/Pago_Pago" });
-  const after = await run([...step, assistant([{ type: "text", text: "done" }]), user("and then?")], { model: HAIKU_5_5, tz: "Pacific/Kiritimati" });
-  for (const [label, r] of [["before", before], ["after", after]] as const) {
-    if (r.final?.["type"] !== "done" || r.bodies.length !== 1) fail(`${label}: ${String(r.final?.["type"])}, ${r.bodies.length} upstream requests`);
+  const [day, nextDay] = ["Pacific/Pago_Pago", "Pacific/Kiritimati"];
+  const call = (n: number): Json => ({ type: "tool_use", id: `toolu_${n}`, name: "mcp__pi__read", input: { path: "x" } });
+  const result = (n: number) => ({ role: "toolResult", toolCallId: `toolu_${n}`, toolName: "read", content: [{ type: "text", text: `contents ${n}` }], isError: false, timestamp: STARTED });
+  const text: Json = { type: "text", text: "done" };
+  const update = "The write server is connected.";
+  const added = { role: "system", content: update, toolsAdded: [{ ...tools[0], name: "write", description: "Write a file" }], timestamp: STARTED };
+  const steps: Array<{ name: string; send: Json[]; reply: Json; tz: string; reasoning: string }> = [
+    { name: "opening", send: [user("read x")], reply: call(1), tz: day!, reasoning: "high" },
+    { name: "tool result", send: [result(1)], reply: call(2), tz: day!, reasoning: "high" },
+    { name: "second tool result", send: [result(2)], reply: text, tz: day!, reasoning: "high" },
+    { name: "user turn on the next day", send: [user("and then?")], reply: call(3), tz: nextDay!, reasoning: "high" },
+    { name: "tool result with a tool added", send: [result(3), added], reply: text, tz: nextDay!, reasoning: "high" },
+    { name: "user turn at another effort", send: [user("go on")], reply: call(4), tz: nextDay!, reasoning: "medium" },
+    { name: "tool result after it", send: [result(4)], reply: text, tz: nextDay!, reasoning: "medium" },
+  ];
+  const history: Json[] = [];
+  const dates = new Set<string>();
+  let previous: ReturnType<typeof comparable> | undefined;
+  let updated = false;
+  for (const [n, step] of steps.entries()) {
+    history.push(...step.send);
+    const { final, bodies, built } = await run(history, {
+      model, tz: step.tz, reasoning: step.reasoning,
+      reply: thinkingAnswer(id, n, step.reply),
+    });
+    const reply = final?.["message"] as Json | undefined;
+    if (final?.["type"] !== "done" || !reply || bodies.length !== 1) {
+      fail(`${step.name}: ended with ${String(final?.["type"])}, ${bodies.length} upstream requests: ${String((final?.["error"] as Json | undefined)?.["errorMessage"] ?? "")}`);
+    }
+    history.push(reply!);
+    // The check proves nothing unless the CLI wrote its dates and sent the earlier thinking.
+    const date = /Today's date is ([\d-]+)/.exec(JSON.stringify(built[0]))?.[1];
+    if (date) dates.add(date);
+    const current = comparable(bodies[0]!);
+    const thinking = blocksOf(current.messages, "thinking");
+    if (!isDeepStrictEqual(thinking, Array.from({ length: n }, (_, k) => thinkingBlock(k)))) fail(`${step.name}: replayed thinking differs from the replies: ${JSON.stringify(thinking)}`);
+    if (!JSON.stringify(bodies[0]!["messages"]).includes('"cache_control"')) fail(`${step.name}: no message cache breakpoint`);
+    // Equal prefixes prove nothing if the update never reached the request.
+    const updates = step.send.includes(added);
+    updated ||= updates;
+    const inMessages = [blocksOf(current.messages, "tool_addition").length, blocksOf(current.messages, "text").filter((block) => block["text"] === update).length];
+    const head = JSON.stringify(current.head);
+    const inHead = [head.includes('"mcp__pi__write"'), head.includes(update)];
+    const native = updated && toolChanges;
+    const collapsed = updated && !toolChanges;
+    if (!isDeepStrictEqual([inMessages, inHead], [native ? [1, 1] : [0, 0], [collapsed, collapsed]])) {
+      fail(`${step.name}: the update is in the wrong place: ${JSON.stringify({ inMessages, inHead })}`);
+    }
+    if (previous) {
+      if (JSON.stringify(previous.head) !== head && !(updates && collapsed)) fail(`${step.name}: system or tools changed`);
+      const changed = previous.messages.findIndex((message, k) => !isDeepStrictEqual(message, current.messages[k]));
+      if (changed >= 0) fail(`${step.name}: messages[${changed}] (${String(previous.messages[changed]!["role"])}) of the previous request changed or is gone`);
+    }
+    previous = current;
   }
-  const dates = [before, after].map((r) => /Today's date is [\d-]+/.exec(JSON.stringify(r.bodies[0]))?.[0]);
-  if (!dates[0] || !dates[1] || dates[0] === dates[1]) fail(`the dates did not differ: ${dates.join(", ")}`);
-  const mark = lastMessageMark(before.bodies[0]!);
-  if (!mark) fail("the tool-result step has no message breakpoint");
-  if (prefixThrough(before.bodies[0]!, mark!) !== prefixThrough(after.bodies[0]!, mark!)) {
-    fail(`the next request does not start with the step's prefix through message ${mark![0]}`);
-  }
+  if (dates.size !== 2) fail(`Claude Code wrote ${dates.size} different dates, expected 2`);
 }
 
 /**
@@ -306,7 +375,11 @@ const scenarios: Record<string, () => Promise<void>> = {
     { role: "toolResult", toolCallId: "toolu_a", toolName: "read", content: [{ type: "text", text: "contents" }], isError: false, timestamp: 0 },
   ]),
   "control-char": rawControlCharInToolInput,
-  "date-change": dateChange,
+  // Models with preserved thinking, and Sonnet 5 for the cache. Fable 5.1 also gets a
+  // per-step reminder from Claude Code. Sonnet 5 gets its date in reminder tags, and
+  // Anthropic does not list it for mid-conversation tool changes.
+  ...Object.fromEntries(["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-sonnet-5"]
+    .map((id) => [`append-only-${id.slice("claude-".length)}`, () => appendOnly(id, id !== "claude-sonnet-5")])),
   "tool-name-slip": toolNameSlip,
 };
 
