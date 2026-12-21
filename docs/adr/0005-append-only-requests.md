@@ -31,7 +31,8 @@ The second is stricter, because context after the breakpoint counts too. v0.10.0
 ## Consequences
 
 - During a tool loop that crosses midnight the model does not know the new day. A tool such as `date` gives it.
-- Conversations that crossed a day or were compacted before v0.10.2 change once: their next request misses the cache from that point and loses the thinking after it. That thinking is still sent on later requests, although it stays invalid (#147). No error from this was seen: every request of v0.10.0 changed the prefix, and all 341 local replies from Opus 5.6 and Fable 5.2 since then returned 200.
+- **Conversations from earlier versions are not kept compatible.** A release may change what replay sends, and thinking written before the update can then become invalid. Replay does not tell old replies apart or migrate them. With v0.10.2 this affects conversations that crossed a day, were compacted, or hold thinking without a signature: they miss the cache once, and the thinking after the change is lost. Anthropic documents a 400 error for this on some models. None was seen: every request of v0.10.0 changed the prefix, and all 341 local replies from Opus 5.6 and Fable 5.2 since then returned 200. If one occurs, a new conversation or `/compact` helps, since the thinking from before a compaction is left out.
+- Changes after an update, such as a new time zone or an edited history, can still leave invalid thinking in the request (#147).
 - After compaction, Pi's history starts with the summary, so the start date is the day of the compaction, and the kept turns state no day. The history changed anyway.
 - The model no longer sees Claude Code's session reminder, such as the account's email address, on models with an environment message. Until now only the opening request carried it.
 - The date line and, on Sonnet 5, its tags are matched by wording. If Claude Code rewords them, the `append-only-*` loopback checks fail.
