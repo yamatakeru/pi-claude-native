@@ -2,6 +2,21 @@
 
 Pi shows the entries newer than the last version it saw on the first fresh launch after an update. The [release notes](https://github.com/yamatakeru/pi-claude-native/releases) start from the same text and add details and how to pin a release.
 
+## [0.10.1] - 2026-12-22
+
+Verified with Pi 1.10.0 and Claude Code 2.1.354. This release fixes a regression in 0.10.0 that could make Claude lose its earlier thinking. A conversation that is already running misses the prompt cache and loses its earlier thinking once more after the update, or twice if the model list refreshes while it is open.
+
+### Fixed
+
+- Claude's earlier thinking stays valid from one request to the next. 0.10.0 changed the end of the previous request every time, and newer models such as Opus 5.6, Sonnet 5.6 and Fable 5.2 reject or drop thinking when anything before it changed ([#127](https://github.com/yamatakeru/pi-claude-native/issues/127), [#137](https://github.com/yamatakeru/pi-claude-native/pull/137)).
+- Adding or removing a tool, or an MCP server that finishes connecting, no longer rewrites the start of the conversation on models that support such changes. Anthropic had reworded the page Claude Native reads this from, so it was off for every model. It comes back with the model list refresh when Pi starts, also for the open session ([#128](https://github.com/yamatakeru/pi-claude-native/issues/128), [#137](https://github.com/yamatakeru/pi-claude-native/pull/137)).
+
+### Changed
+
+- Claude is told the day the conversation started, not today's date. In a conversation that runs past midnight, it has to check the date itself, for example with `date` ([#127](https://github.com/yamatakeru/pi-claude-native/issues/127), [#138](https://github.com/yamatakeru/pi-claude-native/issues/138)).
+- On most models, Claude no longer sees the context Claude Code adds to a single request, such as your account's email address. On Fable 5.1 this includes a reminder to request independent items together, so it may make fewer parallel tool calls ([#137](https://github.com/yamatakeru/pi-claude-native/pull/137)).
+- The `pi-claude-native/meta` diagnostic shows when Anthropic reports that earlier thinking no longer matches the conversation (`thinkingPrefixMismatch`), and counts requests to paths the relay does not forward (`rejectedSubpaths`) ([#129](https://github.com/yamatakeru/pi-claude-native/issues/129), [#137](https://github.com/yamatakeru/pi-claude-native/pull/137)).
+
 ## [0.10.0] - 2026-12-12
 
 Verified with Pi 1.9.1 and Claude Code 2.1.346. Claude Native now needs Claude Code 2.1.300 or later. Each conversation reads less from the prompt cache once, on its first request after the update.
