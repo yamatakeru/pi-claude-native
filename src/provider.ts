@@ -86,7 +86,9 @@ export function createClaudeNativeProvider(report: (message: string) => void): P
 /**
  * Pi keeps the model object a session started with, so a refreshed capability
  * would reach an open session only when the user selects the model again. The
- * model's own settings, such as an override in models.json, win.
+ * model's own settings, such as an override in models.json, win. So a session
+ * that started with the capability keeps it when a refresh withdraws it:
+ * turning it off would change `system` and `tools` in a running conversation.
  */
 export function withCatalogCompat(model: Model<Api>, catalog: readonly Model<Api>[]): Model<Api> {
   const compat = catalog.find(({ id }) => id === model.id)?.compat;
