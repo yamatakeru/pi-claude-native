@@ -2,6 +2,20 @@
 
 Pi shows the entries newer than the last version it saw on the first fresh launch after an update. The [release notes](https://github.com/yamatakeru/pi-claude-native/releases) start from the same text and add details and how to pin a release.
 
+## [0.10.2] - 2026-12-22
+
+Verified with Pi 1.10.0 and Claude Code 2.1.354. Start new conversations after this update, or run `/compact` in the ones you want to continue. Conversations from earlier versions are not kept compatible: they can miss the prompt cache once and lose Claude's earlier thinking.
+
+### Fixed
+
+- After Pi compacts a conversation, Claude Native no longer sends the thinking that Claude wrote before it. That thinking is no longer valid, and Anthropic documents an error for it on newer models such as Opus 5.6. Thinking written after the compaction is kept ([#140](https://github.com/yamatakeru/pi-claude-native/issues/140), [#146](https://github.com/yamatakeru/pi-claude-native/pull/146)).
+- Compaction and branch summaries no longer write their prompt to the 1-hour cache, which nothing read. At API prices such a write costs twice the input ([#142](https://github.com/yamatakeru/pi-claude-native/issues/142), [#146](https://github.com/yamatakeru/pi-claude-native/pull/146)).
+
+### Changed
+
+- Claude is told when the day changes: your first message of a new day carries the date. During a long run of tool calls past midnight, it learns the date from your next message ([#138](https://github.com/yamatakeru/pi-claude-native/issues/138), [#146](https://github.com/yamatakeru/pi-claude-native/pull/146)).
+- Thinking from another provider's model, or from a reply that you edited or that failed, is no longer sent to Claude as text. Claude read it as something it had said, which Anthropic lists as a possible cause of refusals. After a switch from another provider, Claude no longer sees that model's thinking; replies and tool calls are still sent ([#141](https://github.com/yamatakeru/pi-claude-native/issues/141), [#146](https://github.com/yamatakeru/pi-claude-native/pull/146)).
+
 ## [0.10.1] - 2026-12-22
 
 Verified with Pi 1.10.0 and Claude Code 2.1.354. This release fixes a regression in 0.10.0 that could make Claude lose its earlier thinking. A conversation that is already running misses the prompt cache and loses its earlier thinking once more after the update, or twice if the model list refreshes while it is open.
