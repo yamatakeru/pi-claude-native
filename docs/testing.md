@@ -55,7 +55,7 @@ The current maintainer installation is Pi 1.9.1 with Claude Code 2.1.346 on macO
 
 - Offline startup (`npm run verify`): no stderr and no observed Claude child starts.
 - Fresh model request (`fresh --paid`): a successful response with the user's full extension set. The system prompt carried Pi 1.9's `codemode` and `model` sections, and the request carried the client label in `metadata` too (see [Client label in request metadata](transport-measurements.md#client-label-in-request-metadata)).
-- Real-CLI loopback checks (`npm run verify:loopback`): every scenario. They also passed on 2.1.300, the floor of the qualified range.
+- Real-CLI loopback checks (`npm run verify:loopback`): every scenario. They also passed on 2.1.300, the floor of the qualified range. The `append-only-*` scenarios came later; on 2026-12-22 every scenario, including them, passed on 2.1.354 and 2.1.300.
 - Replayed thinking, as a temporary loopback check on Opus 5.5 and Haiku 5.5: signed thinking restored from the carrier was sent in the next request. Whether the API accepts it on this version was not checked.
 - `npm run check` and `npm test` with the development dependencies on Pi 1.9.1.
 
