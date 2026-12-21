@@ -56,9 +56,28 @@ test("restores signed thinking only while the visible projection matches", () =>
 
   message.content[1] = { type: "text", text: "edited" };
   const edited = prepareHistory(history, new Set(["read"]));
-  assert.deepEqual(edited.frames[1]?.message.content, [
-    { type: "text", text: "private" },
-    { type: "text", text: "edited" },
+  assert.deepEqual(edited.frames[1]?.message.content, [{ type: "text", text: "edited" }]);
+  assert.deepEqual(edited.replayAdjustments, [{ kind: "thinkingOmitted" }]);
+});
+
+test("leaves out thinking from another provider, and a turn that held nothing else", () => {
+  const foreign = { ...assistant(), provider: "openai-codex", model: "gpt-6.3-astra" };
+  const only = { ...foreign, content: foreign.content.slice(0, 1) };
+  const replayed = prepareHistory([
+    { role: "user" as const, content: "go", timestamp: 0 },
+    foreign,
+    { role: "user" as const, content: "on", timestamp: 2 },
+    only,
+    { role: "user" as const, content: "again", timestamp: 4 },
+  ]);
+  assert.equal(JSON.stringify(replayed.frames).includes("private"), false);
+  assert.deepEqual(replayed.frames.map((frame) => frame.message.content), [
+    [{ type: "text", text: "go" }],
+    [{ type: "text", text: "visible" }],
+    [{ type: "text", text: "on" }, { type: "text", text: "again" }],
+  ]);
+  assert.deepEqual(replayed.replayAdjustments, [
+    { kind: "thinkingOmitted" }, { kind: "thinkingOmitted" }, { kind: "turnOmitted" },
   ]);
 });
 
@@ -250,7 +269,7 @@ test("keeps the block order of a turn without calls replayed as text", () => {
   ]);
 });
 
-test("replays an edited native turn without its signature when its calls are undeclared", () => {
+test("replays an edited native turn without its thinking when its calls are undeclared", () => {
   const message = toolTurn([{ id: "call_1", name: "read" }], "claude-native");
   message.content.unshift({ type: "thinking", thinking: "private", thinkingSignature: "signed" });
   const native = {
@@ -280,7 +299,6 @@ test("replays an edited native turn without its signature when its calls are und
   ], new Set());
 
   assert.deepEqual(restored.frames[1]?.message.content, [
-    { type: "text", text: "private" },
     { type: "text", text: "checking" },
     { type: "text", text: "[Tool call: read, id call_1] {}" },
   ]);

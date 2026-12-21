@@ -8,7 +8,8 @@ Pi 1.5 refreshes a prompt cache before it expires when a model declares `promptC
   - 3,600 seconds for `1h`, the default;
   - 300 seconds for `5m`, set by `CLAUDE_CODE_PROMPT_CACHE_TTL=5m` or `FORCE_PROMPT_CACHING_5M`.
 
-  Both of Pi's tiers get the same value, because the child's TTL does not follow Pi's `cacheRetention`. When caching is off globally or for the model's family, or the TTL setting is invalid, the model declares nothing and Pi does not warm it. The request path still reports an invalid setting.
+  Both of Pi's tiers get the same value, because the child's TTL does not follow Pi's `cacheRetention`, apart from `none` (see below). When caching is off globally or for the model's family, or the TTL setting is invalid, the model declares nothing and Pi does not warm it. The request path still reports an invalid setting.
+- **No caching.** A request with `cacheRetention: "none"` is sent without cache markers: the child gets `DISABLE_PROMPT_CACHING=1`, and replay adds no anchor (#142). Pi asks for this on its compaction and branch summaries, whose prompt no later request reads. Until v0.10.1 each of them paid for a 1-hour cache write, twice the input price at API rates. The option says what the caller wants, so it applies to every caller. A summary that is retried now sends its whole prompt again uncached.
 - **Where.** The provider applies the lifetime whenever it publishes models, from a live refresh or a stored snapshot. A snapshot saved with older lifetimes is corrected when it is restored.
 - **One-token limit.** When Pi asks for one output token, a thinking-only `max_tokens` stop returns `length`, as it does from Pi's own Anthropic provider. Every other thinking-only `max_tokens` stop still fails with its cause.
   - A loopback check showed the outgoing request is unchanged: `max_tokens: 1` with adaptive thinking.

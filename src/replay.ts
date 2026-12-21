@@ -10,10 +10,11 @@
  *
  * Replay follows the input contract in docs/adr/0001-replay-input-contract.md:
  * every history pi-ai's Anthropic provider can send is accepted. Parts the
- * native form cannot represent are adjusted without losing content, and each
- * adjustment is returned for the request's diagnostics. Signed native
- * thinking survives only inside a durable carrier attached to the Pi
- * assistant message, and only while the visible projection is unchanged.
+ * native form cannot represent are adjusted without losing text or tool
+ * calls, and each adjustment is returned for the request's diagnostics.
+ * Thinking is replayed only as signed native thinking: from a durable carrier
+ * attached to the Pi assistant message, while the visible projection is
+ * unchanged. Any other thinking is left out.
  */
 
 import { createHash } from "node:crypto";
@@ -23,6 +24,7 @@ import type {
   JsonObject,
   Message,
 } from "@earendil-works/pi-ai/compat";
+import { convertToLlm } from "@earendil-works/pi-coding-agent";
 import { replayError } from "./errors.js";
 import { toolPrefixedName } from "./request.js";
 import { deepClone, isRecord } from "./types.js";
@@ -46,6 +48,10 @@ export interface CarrierProjection {
 /** A change replay made to the history under the input contract. */
 export type ReplayAdjustment =
   | { kind: "turnOmitted" }
+  /** Thinking without a usable signature, left out of a turn. */
+  | { kind: "thinkingOmitted" }
+  /** Signed thinking from before a compaction, left out of this many kept turns. */
+  | { kind: "keptThinkingOmitted"; turns: number }
   | { kind: "toolCallAsText"; tool: string }
   | { kind: "toolResultAdded"; tool: string }
   | { kind: "toolResultAsText"; tool: string }
@@ -76,8 +82,7 @@ function hasText(text: string): boolean {
  */
 function sendsBlock(block: AssistantMessage["content"][number]): boolean {
   return block.type === "toolCall" ||
-    (block.type === "text" && hasText(block.text)) ||
-    (block.type === "thinking" && hasText(block.thinking));
+    (block.type === "text" && hasText(block.text));
 }
 
 /**
@@ -202,6 +207,75 @@ export function replayAssistantCount(message: AssistantMessage): number {
     ).length;
   }
   return message.content.some(sendsBlock) ? 1 : 0;
+}
+
+/** The text Pi puts before a compaction summary, as the running Pi words it. */
+const compactionSummaryPrefix = ((): string => {
+  const mark = "\u0000";
+  const [message] = convertToLlm([{ role: "compactionSummary", summary: mark, tokensBefore: 0, timestamp: 0 }]);
+  const block = Array.isArray(message?.content) ? message.content[0] : undefined;
+  return block?.type === "text" && block.text.includes(mark) ? block.text.slice(0, block.text.indexOf(mark)) : "";
+})();
+
+function isCompactionSummary(message: Message): boolean {
+  if (message.role !== "user" || !compactionSummaryPrefix) return false;
+  const first = typeof message.content === "string" ? message.content : message.content[0];
+  const text = typeof first === "string" ? first : first?.type === "text" ? first.text : "";
+  return text.startsWith(compactionSummaryPrefix);
+}
+
+/**
+ * Whether Anthropic checks this model's thinking against what came before it:
+ * every Claude model from 5.1 on. Opus, Sonnet and Haiku go from 5 or 4.5
+ * straight to 5.5.
+ */
+export function hasPrefixCheck(model: unknown): boolean {
+  const version = typeof model === "string" ? /^claude-[a-z]+-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(model) : null;
+  const major = Number(version?.[1] ?? 0);
+  return major > 5 || (major === 5 && Number(version?.[2] ?? 0) >= 1);
+}
+
+/**
+ * Leave out the thinking of kept turns: those Pi keeps unchanged after a
+ * compaction summary. It was signed for the messages the summary replaced, so
+ * it can no longer pass Anthropic's prefix check, not even in a turn whose
+ * tool loop is still open. The kept turns are the messages right after the
+ * summary that are older than it. A later message with an older timestamp, as
+ * after a clock change, is not one of them. Every later request leaves out the
+ * same thinking. Runs before anything counts assistant frames.
+ */
+export function omitKeptThinking(messages: Message[]): { messages: Message[]; turns: number } {
+  const start = messages.findIndex(isCompactionSummary);
+  const summary = messages[start];
+  if (!summary) return { messages, turns: 0 };
+  const next = messages.findIndex((message, index) => index > start && !(message.timestamp < summary.timestamp));
+  const end = next < 0 ? messages.length : next;
+  let turns = 0;
+  const output = messages.map((message, index): Message => {
+    if (index <= start || index >= end || message.role !== "assistant") return message;
+    const carrier = matchingCarrier(message);
+    const invalid = (native: NativeAssistantMessage): boolean => hasPrefixCheck(native.model) && native.content.some(isThinking);
+    if (!carrier?.messages.some(invalid)) return message;
+    turns += 1;
+    const natives = carrier.messages
+      .map((native) => invalid(native) ? { ...native, content: native.content.filter((block) => !isThinking(block)) } : native)
+      .filter((native) => native.content.length > 0);
+    // The rewritten carrier decides what is sent; the visible message only has to match it.
+    const kept = { ...message, content: message.content.filter((block) => block.type !== "thinking") };
+    return {
+      ...kept,
+      diagnostics: [
+        ...(message.diagnostics ?? []).filter((diagnostic) => diagnostic.type !== CARRIER_TYPE),
+        encodeCarrier(natives, messageProjection(kept)),
+      ],
+    };
+  });
+  return { messages: output, turns };
+}
+
+function isThinking(block: NativeContentBlock): boolean {
+  // Redacted blocks arrive from the API too, although Pi's own type does not name them.
+  return block.type === "thinking" || (block.type as string) === "redacted_thinking";
 }
 
 /**
@@ -349,6 +423,7 @@ export function prepareHistory(
         textToolNames.clear();
         const carrier = matchingCarrier(message);
         if (carrier) {
+          if (carrier.messages.length === 0) replayAdjustments.push({ kind: "turnOmitted" });
           for (const native of carrier.messages) {
             frames.push({
               type: "assistant",
@@ -368,11 +443,17 @@ export function prepareHistory(
           }
           break;
         }
-        // Without a matching carrier, preserve thinking as ordinary text.
-        // Foreign or stale signatures must never become native thinking.
+        // Without a matching carrier, thinking has no usable signature. As
+        // text, Claude would read it as part of its earlier reply, which can
+        // also draw a reasoning_extraction refusal, so it is left out.
+        // A signed block counts even without readable text.
+        if (message.content.some((block) => block.type === "thinking" && (hasText(block.thinking) || block.thinkingSignature))) {
+          replayAdjustments.push({ kind: "thinkingOmitted" });
+        }
         const blocks: NativeContentBlock[] = [];
         for (const block of message.content) {
-          if (block.type !== "text" && block.type !== "thinking" && block.type !== "toolCall") {
+          if (block.type === "thinking") continue;
+          if (block.type !== "text" && block.type !== "toolCall") {
             throw replayError(
               `Unsupported assistant content block: ${(block as { type: string }).type}`,
             );
@@ -380,8 +461,6 @@ export function prepareHistory(
           if (!sendsBlock(block)) continue;
           if (block.type === "text") {
             blocks.push({ type: "text", text: block.text });
-          } else if (block.type === "thinking") {
-            blocks.push({ type: "text", text: block.thinking });
           } else if (!block.id) {
             // Without an ID, a call cannot be paired with its result.
             throw replayError("Tool-call IDs must be nonempty");

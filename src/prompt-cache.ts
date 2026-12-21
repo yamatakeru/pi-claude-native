@@ -30,7 +30,7 @@ export function replayCacheControl(
   return { type: "ephemeral", ttl };
 }
 
-/** Lifetime for both of Pi's tiers (the child ignores `cacheRetention`); undefined when caching is off or the TTL is invalid. */
+/** Lifetime for both of Pi's tiers (of `cacheRetention`, the child follows only `none`); undefined when caching is off or the TTL is invalid. */
 export function declaredPromptCache(
   env: NodeJS.ProcessEnv,
   nativeModelId: string,

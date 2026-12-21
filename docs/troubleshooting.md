@@ -65,7 +65,9 @@ The qualified CLI range is `>=2.1.300 <2.2.0` (`QUALIFIED_CLI_RANGE` in `src/mod
 
 ## Session recovery
 
-Switching providers does not require compaction or a restart. Thinking without a matching native carrier is replayed as ordinary assistant text. This also applies after editing an assistant message that carried signed thinking.
+Conversations started on an earlier version of Claude Native are not kept compatible: an update can make their earlier thinking invalid ([ADR 0005](adr/0005-append-only-requests.md)). If Anthropic then answers with a 400 that says a thinking block "is bound to a different conversation", run `/compact` or start a new conversation.
+
+Switching providers does not require compaction or a restart. Thinking without a matching native carrier is left out of the replay. This also applies after editing an assistant message that carried signed thinking, and to turns kept through a compaction.
 
 Replay accepts every history pi-ai's Anthropic provider can send ([ADR 0001](adr/0001-replay-input-contract.md)), and lists each adjustment in the meta diagnostic (`replayAdjustments`). For a history it still rejects, such as one ending in an assistant turn without tool calls, compact or restart the session. Do not hand-edit session files to reattach native blocks. A stale signature is never attached to rewritten content by design.
 
@@ -77,4 +79,4 @@ Unsupported models keep the collapsed system message and current tool set, so an
 
 ## Cross-provider history
 
-The provider replays foreign thinking as ordinary text and maps incompatible tool-call IDs together with their result references. A tool call the request does not declare, in a turn that does not match a native carrier (for example another provider's call in a side request that sends the history with no tools), is replayed as text with its result. Assistant turns with nothing left to send, from failed or aborted responses or from edits, are omitted. A tool call left without a result gets the result `No result provided`. The stored session remains unchanged.
+The provider leaves out foreign thinking and maps incompatible tool-call IDs together with their result references. A tool call the request does not declare, in a turn that does not match a native carrier (for example another provider's call in a side request that sends the history with no tools), is replayed as text with its result. Assistant turns with nothing left to send, from failed or aborted responses or from edits, are omitted. A tool call left without a result gets the result `No result provided`. The stored session remains unchanged.

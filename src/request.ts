@@ -407,6 +407,8 @@ export function buildChildEnv(options: {
   baseEnv: NodeJS.ProcessEnv;
   relayUrl: string;
   body: Record<string, unknown>;
+  /** False when Pi asked for no caching, as for a one-off summary. */
+  promptCaching?: boolean;
   /** Decides how environment names match; defaults to this process's platform. */
   platform?: NodeJS.Platform;
 }): NodeJS.ProcessEnv {
@@ -431,6 +433,10 @@ export function buildChildEnv(options: {
   // Explicitly match the replay anchor: a shorter TTL before a longer native
   // breakpoint is invalid, and native subscription defaults can change.
   env["CLAUDE_CODE_PROMPT_CACHE_TTL"] = promptCacheTtl(env);
+  if (options.promptCaching === false) {
+    deleteEnvVar(env, "DISABLE_PROMPT_CACHING", platform);
+    env["DISABLE_PROMPT_CACHING"] = "1";
+  }
   // Plan usage is metered by this label. See docs/usage.md.
   const entrypoint = childEntrypoint(env, platform);
   deleteEnvVar(env, "CLAUDE_CODE_ENTRYPOINT", platform);
