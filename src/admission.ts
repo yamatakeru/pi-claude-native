@@ -401,6 +401,30 @@ export function formatRelayFailure(failure: RelayFailure): string {
   );
 }
 
+/** Response header Anthropic sets when replayed thinking no longer matches the history before it. */
+const PREFIX_MISMATCH_HEADER = "anthropic-thinking-prefix-mismatch";
+
+/** What the header names; null for a field that is missing or not a plain identifier. */
+export type ThinkingPrefixMismatch = {
+  kind: string | null;
+  pattern: string | null;
+  block: string | null;
+};
+
+/**
+ * Read `kind=…; pattern=…; block=messages.5.content.0; …`. The header is
+ * undocumented, so only these fields are kept, and only as identifiers.
+ */
+export function parsePrefixMismatch(value: string | string[] | undefined): ThinkingPrefixMismatch | null {
+  if (value === undefined) return null;
+  const parts = (Array.isArray(value) ? value.join(";") : value).split(";").map((part) => part.trim());
+  const field = (name: string): string | null => {
+    const raw = parts.find((part) => part.startsWith(`${name}=`))?.slice(name.length + 1);
+    return raw !== undefined && /^[A-Za-z0-9_.-]{1,80}$/.test(raw) ? raw : null;
+  };
+  return { kind: field("kind"), pattern: field("pattern"), block: field("block") };
+}
+
 const HOP_BY_HOP = new Set([
   "host",
   "connection",
@@ -417,6 +441,10 @@ export class AdmissionRelay {
   /** Admitted requests: 1, or 2 after an auth-refresh retry. */
   admitted = 0;
   denied = 0;
+  /** Requests to this call's route under `/v1/messages/`; answered 404, never forwarded. */
+  rejectedSubpaths = 0;
+  /** The admitted response's prefix-mismatch header, if any. */
+  thinkingPrefixMismatch: ThinkingPrefixMismatch | null = null;
   status: number | null = null;
   requestId: string | null = null;
   /** First relay failure, if any; later failures do not replace it. */
@@ -575,6 +603,7 @@ export class AdmissionRelay {
     }
     this.status = null;
     this.requestId = null;
+    this.thinkingPrefixMismatch = null;
     this.failure = null;
     this.unsentFailure = false;
     this.capture = new SseCapture();
@@ -607,9 +636,13 @@ export class AdmissionRelay {
       res.end();
       return;
     }
+    const messages = `${this.route}/v1/messages`;
+    if (path.length > messages.length + 1 && safeEqualPath(path.slice(0, messages.length + 1), `${messages}/`)) {
+      this.rejectedSubpaths += 1;
+    }
     if (
       req.method !== "POST" ||
-      !safeEqualPath(path, `${this.route}/v1/messages`) ||
+      !safeEqualPath(path, messages) ||
       req.headers["origin"] !== undefined
     ) {
       req.resume();
@@ -736,6 +769,7 @@ export class AdmissionRelay {
             (upstreamRes.headers["request-id"] as string | undefined) ??
             (upstreamRes.headers["x-request-id"] as string | undefined) ??
             null;
+          this.thinkingPrefixMismatch = parsePrefixMismatch(upstreamRes.headers[PREFIX_MISMATCH_HEADER]);
           const passthrough: Record<string, string | string[]> = {};
           for (const [key, value] of Object.entries(upstreamRes.headers)) {
             if (

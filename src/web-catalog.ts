@@ -141,27 +141,23 @@ function thinkingMap(name: string, thinking: string, defaultEffort: string | und
 }
 
 /**
- * Models Anthropic lists for mid-conversation tool changes. The page states
- * which models carry mid-conversation system messages, then makes tool changes
- * available on the same models. A page that no longer says so yields no
- * capability, never a guess.
+ * API IDs of the models Anthropic lists for mid-conversation tool changes.
+ * The page's front matter lists the models with mid-conversation system
+ * messages, and its text makes tool changes available on the same models. A
+ * page that no longer says so yields no capability, never a guess.
  */
 function toolChangeModels(page: string): Set<string> {
+  const frontMatter = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(page)?.[1] ?? "";
+  const list = /^ *supportedModels:\n((?: *- .*(?:\n|$))+)/m.exec(frontMatter)?.[1];
+  if (!list) throw new Error("missing mid-conversation model availability");
   const text = page.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
-  // Model names carry version dots ("Claude Haiku 5.5"), so a sentence-ending
-  // period is one that is not followed by a digit.
-  const availability = /(?:Mid-conversation system messages are|This feature is) available on ((?:[^.]|\.\d)+)\./
-    .exec(text)?.[1];
-  if (!availability) throw new Error("missing mid-conversation model availability");
-  if (!/Mid-conversation tool changes.{0,80}are in beta on the same models/.test(text)) {
+  if (!/Tool changes are in beta on the same models as mid-conversation system messages/i.test(text)) {
     throw new Error("missing mid-conversation tool change availability");
   }
-  const names = availability.split(/,\s*(?:and\s+)?|\s+and\s+/).map(name => name.trim()).filter(Boolean);
-  if (names.length === 0) throw new Error("empty mid-conversation model availability");
-  // A list that is not all model names ("all models") is a changed page.
-  const unknown = names.find(name => !/^Claude [A-Z][a-z]+ \d+(?:\.\d+)?$/.test(name));
-  if (unknown) throw new Error(`unrecognized model in mid-conversation availability: ${unknown}`);
-  return new Set(names);
+  const ids = list.trim().split("\n").map(line => line.replace(/^ *- */, "").trim());
+  const unknown = ids.find(id => !/^claude-[a-z0-9-]+$/.test(id));
+  if (unknown !== undefined) throw new Error(`unrecognized model in mid-conversation availability: ${unknown}`);
+  return new Set(ids);
 }
 
 export async function loadWebCatalog(picker: DiscoveredModel[], signal: AbortSignal): Promise<CatalogResult> {
@@ -219,7 +215,7 @@ export async function loadWebCatalog(picker: DiscoveredModel[], signal: AbortSig
           contextWindow: tokenLimit(value("Context window"), "context window"),
           maxTokens: tokenLimit(value("Max output"), "output limit"),
           cost: pricingFor(link.name, pricing),
-          ...(toolChanges.has(link.name) ? { compat: { supportsMidConvoToolChanges: true } } : {}),
+          ...(toolChanges.has(id) ? { compat: { supportsMidConvoToolChanges: true } } : {}),
         };
         models.push(model);
         for (const alias of picker.filter(row => row.id === id && row.alias !== id)) {

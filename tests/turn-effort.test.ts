@@ -199,7 +199,8 @@ test("a call records the effort it sent and states earlier levels upstream", asy
   const context = {
     messages: [
       { role: "system", content: "base", timestamp: 0 },
-      { role: "user", content: "u0", timestamp: 1 },
+      // Without a usable timestamp there is no start date, so the environment message stays as built.
+      { role: "user", content: "u0", timestamp: 0 },
       assistant("A0", { thinkingLevel: "high" }),
       { role: "user", content: "u1", timestamp: 3 },
     ],

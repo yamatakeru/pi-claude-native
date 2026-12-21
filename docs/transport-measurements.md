@@ -139,7 +139,20 @@ Two options were considered at the time:
 - **Move only the leading date block (adopted then, as in Hermes).** It extended the existing step to the layout observed, and left the opening request and every other route as the CLI builds them. Hermes merged the same change ([hermes-official-plugins#253](https://github.com/NousResearch/hermes-official-plugins/pull/253)).
 - **Move the date out of the environment message instead (deferred then).** First proposed in [hermes-official-plugins#243](https://github.com/NousResearch/hermes-official-plugins/issues/243), where Hermes did not adopt it and gave no reason. Superseded by the next section, which removes the date move altogether.
 
+#### Append-only requests
+
+Leaving the date where the CLI puts it (next section) kept the cached prefix but not the whole request: the date line sits after the breakpoint and is gone from the next request. Models with preserved thinking compare everything before a thinking block, so replayed thinking became invalid on every request ([#127](https://github.com/yamatakeru/pi-claude-native/issues/127), [ADR 0005](adr/0005-append-only-requests.md)).
+
+- **Loopback, 2026-12-22, Claude Code 2.1.354.** Opus 5.5, Opus 5.6, Sonnet 5.6 and Fable 5.2, five requests each. Requests that start with the whole previous one: 16 of 16 before v0.10.0, 0 of 16 on v0.10.0. With the change, the `append-only-*` checks pass on 2.1.354 and 2.1.300. They also cover a date change, an effort change and an added tool.
+- **Subscription login.** The bodies the CLI builds with a real login, captured before anything was sent, also carry a session reminder with the account's email address. With the change they are append-only on Opus 5.6, Fable 5.1 and Sonnet 5.
+- **Local sessions, an estimate.** After a reply with at least 1,000 thinking tokens, the next request on Fable 5.2 had grown by too little to contain that thinking in 28 of 30 steps on v0.10.0, and in none of 24 steps before. The two groups are weeks apart, and no response header was recorded, so this does not prove the cause.
+
+Not measured: what the API does with such a request on this transport, and the cache read share after the change.
+
 #### Date line and date changes
+
+This placement shipped in v0.10.0 and is superseded by the section above.
+
 
 The date move above kept the environment message equal between requests on the same day, but put the date into it, so the first request after midnight missed everything after `messages[1]` ([#69](https://github.com/yamatakeru/pi-claude-native/issues/69)). On Claude Code 2.1.345, a loopback capture through the provider and a real CLI, with no upstream contact, covered Haiku 5.5, Sonnet 5.5, Sonnet 5, Opus 5.5, Fable 5.1, Fable 5.2 and Haiku 4.5. It recorded the body the CLI built and the body sent after the rewrite, for an opening request, a tool-result step, a second tool-result step, a later user turn, and a later user turn with an effort change. A date change was simulated with the child's `TZ`.
 

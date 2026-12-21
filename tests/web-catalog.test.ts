@@ -89,26 +89,25 @@ async function catalogWithPage(t: test.TestContext, page: string) {
   return loadWebCatalog([], new AbortController().signal);
 }
 
-const TOOL_CHANGES_BETA = "  [Mid-conversation tool changes](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages#mid-conversation-tool-changes) are in beta on the same models.";
+// As published on 2026-12-22.
+const TOOL_CHANGES_BETA = "Tool changes are in beta on the [same models](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages#feature-availability) as mid-conversation system messages. To turn on tool changes, send a beta header.";
+const midConversationPage = (models: string[], text = TOOL_CHANGES_BETA): string => [
+  "---",
+  "title: Mid-conversation system messages and tool changes",
+  "featureMetadata:",
+  "  status: stable",
+  "  supportedModels:",
+  ...models.map((id) => `    - ${id}`),
+  "  supportedPlatforms:",
+  "    Claude API: stable",
+  "---",
+  "",
+  text,
+  "",
+].join("\n");
 
-for (const [wording, sentence] of [
-  // As published on 2026-11-05.
-  ["current", "  Mid-conversation system messages are available on Claude Fable 5.1, [Claude Mythos 5.1](https://platform.claude.com/docs/en/models/mythos-5-1/overview), Claude Opus 5.5, and Claude Haiku 5.5. No beta header is required for mid-conversation system messages."],
-  ["previous", "  This feature is available on Claude Opus 5.5 and Claude Haiku 5.5."],
-] as const) {
-  test(`the ${wording} mid-conversation wording turns on tool changes for the listed models`, async (t) => {
-    const result = await catalogWithPage(t, ["<Note>", sentence, "", TOOL_CHANGES_BETA, "</Note>", ""].join("\n"));
-    assert.deepEqual(result.warnings, []);
-    assert.deepEqual(result.withheld, []);
-    assert.deepEqual(result.models.map((model) => [model.id, model.compat]), [
-      ["claude-haiku-5-5", { supportsMidConvoToolChanges: true }],
-      ["claude-opus-5-5", { supportsMidConvoToolChanges: true }],
-    ]);
-  });
-}
-
-test("a model the mid-conversation list does not name keeps tool changes off", async (t) => {
-  const result = await catalogWithPage(t, ["  Mid-conversation system messages are available on Claude Fable 5.1 and Claude Haiku 5.5.", "", TOOL_CHANGES_BETA, ""].join("\n"));
+test("the mid-conversation page turns on tool changes for the models it lists, and no others", async (t) => {
+  const result = await catalogWithPage(t, midConversationPage(["claude-fable-5-2", "claude-haiku-5-5"]));
   assert.deepEqual(result.warnings, []);
   assert.deepEqual(result.withheld, []);
   assert.deepEqual(result.models.map((model) => [model.id, model.compat]), [
@@ -117,19 +116,19 @@ test("a model the mid-conversation list does not name keeps tool changes off", a
   ]);
 });
 
-test("a mid-conversation list that does not name models withholds tool changes", async (t) => {
-  const result = await catalogWithPage(t, ["  Mid-conversation system messages are available on all models.", "", TOOL_CHANGES_BETA, ""].join("\n"));
-  assert.deepEqual(result.warnings, []);
-  assert.deepEqual(result.withheld, ["mid-conversation tool changes: unrecognized model in mid-conversation availability: all models"]);
-  assert.deepEqual(result.models.map((model) => model.compat), [undefined, undefined]);
-});
-
-test("a mid-conversation page that no longer names its models withholds tool changes", async (t) => {
-  const result = await catalogWithPage(t, ["The feature works on recent models.", "", TOOL_CHANGES_BETA, ""].join("\n"));
-  assert.deepEqual(result.warnings, []);
-  assert.deepEqual(result.withheld, ["mid-conversation tool changes: missing mid-conversation model availability"]);
-  assert.deepEqual(result.models.map((model) => model.compat), [undefined, undefined]);
-});
+for (const [name, page, reason] of [
+  ["lists something other than model IDs", midConversationPage(["all models"]), "unrecognized model in mid-conversation availability: all models"],
+  ["lists no models", midConversationPage([]), "missing mid-conversation model availability"],
+  ["has no front matter", TOOL_CHANGES_BETA, "missing mid-conversation model availability"],
+  ["no longer offers tool changes on the same models", midConversationPage(["claude-haiku-5-5"], "Tool changes are in beta."), "missing mid-conversation tool change availability"],
+] as const) {
+  test(`a mid-conversation page that ${name} withholds tool changes`, async (t) => {
+    const result = await catalogWithPage(t, page);
+    assert.deepEqual(result.warnings, []);
+    assert.deepEqual(result.withheld, [`mid-conversation tool changes: ${reason}`]);
+    assert.deepEqual(result.models.map((model) => model.compat), [undefined, undefined]);
+  });
+}
 
 test("an unavailable mid-conversation page withholds tool changes but keeps the catalog", async (t) => {
   const warning = await catalogWithout(t, async () => new Response("", { status: 503 }));

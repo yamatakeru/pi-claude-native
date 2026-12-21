@@ -12,7 +12,7 @@ import {
   getInitialSystemMessage,
   getSystemMessageText,
 } from "@earendil-works/pi-ai/compat";
-import type { Api, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai/compat";
+import type { Api, Message, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai/compat";
 import { replaceDocsSections } from "./docs-section.js";
 import { supportsNativeToolChanges } from "./model-compat.js";
 import { prepareHistory, type ReplayAdjustment } from "./replay.js";
@@ -33,6 +33,21 @@ export interface RequestPlan {
   /** The recorded effort of each replayed assistant frame; undefined where unknown. */
   turnEfforts: Array<string | undefined>;
   replayAdjustments: ReplayAdjustment[];
+  /** Local day of the conversation's first message, `YYYY-MM-DD`; undefined without a usable timestamp. */
+  startDate: string | undefined;
+}
+
+/**
+ * The day the conversation started. It comes from Pi's history, so every
+ * request of the conversation states the same one.
+ */
+function conversationStartDate(history: readonly Message[]): string | undefined {
+  const timestamp = history[0]?.timestamp;
+  if (typeof timestamp !== "number" || !(timestamp > 0)) return undefined;
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return undefined;
+  const two = (value: number): string => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
 }
 
 export function planRequest(
@@ -76,5 +91,5 @@ export function planRequest(
     : new Set(build.toolNames);
   const { frames, replayAdjustments } = prepareHistory(history, allowedToolNames, cacheControl);
   const turnEfforts = recordedTurnEfforts(history, model.thinkingLevelMap);
-  return { systemPrompt, build, nativeTranscript, frames, turnEfforts, replayAdjustments };
+  return { systemPrompt, build, nativeTranscript, frames, turnEfforts, replayAdjustments, startDate: conversationStartDate(history) };
 }

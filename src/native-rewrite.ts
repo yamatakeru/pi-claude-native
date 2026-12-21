@@ -38,6 +38,7 @@ export function rewriteNativeRequest(
   queried: readonly NativeContentBlock[],
   plan?: NativeTranscriptPlan,
   efforts?: TurnEffortPlan,
+  startDate?: string,
 ): NativeRewrite {
   const injections = plan?.systemInjections ?? [];
   let parsed = parse(raw);
@@ -48,7 +49,7 @@ export function rewriteNativeRequest(
 
   let nativeContext: NativeContextReport;
   try {
-    nativeContext = stabilizeNativeRequest(parsed, queried);
+    nativeContext = stabilizeNativeRequest(parsed, queried, startDate);
   } catch {
     // A partial edit must not reach upstream: start again from the CLI's body.
     parsed = parse(raw)!;
