@@ -22,7 +22,6 @@ import { isDeepStrictEqual } from "node:util";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
 import { defaultDeps, streamClaudeNative, type CallDeps } from "../src/stream.ts";
 import { PROVIDER_ID } from "../src/models.ts";
-import { hasPrefixCheck } from "../src/replay.ts";
 import { CONFLICTING_BACKEND_VARS } from "../src/request.ts";
 
 type Json = Record<string, unknown>;
@@ -276,7 +275,7 @@ const blocksOf = (messages: Json[], type: string): Json[] => messages
 /**
  * One conversation, request by request: each must start with the whole
  * previous request, or replayed thinking becomes invalid and the cache misses
- * (#127, #69). It covers tool results, new user turns, two date changes, an
+ * (#127, #69). It covers tool results, new user turns, day changes, an
  * effort change, and an instruction update with an added tool. On a model
  * without mid-conversation tool changes, that update must change `system` and
  * `tools` once, and nothing else. Then Pi compacts inside a tool loop: the
@@ -291,23 +290,29 @@ async function appendOnly(id: string, toolChanges: boolean): Promise<void> {
   // UTC-11 and UTC+14 are on different dates at any moment.
   const [day, nextDay] = ["Pacific/Pago_Pago", "Pacific/Kiritimati"];
   const call = (n: number): Json => ({ type: "tool_use", id: `toolu_${n}`, name: "mcp__pi__read", input: { path: "x" } });
-  const result = (n: number) => ({ role: "toolResult", toolCallId: `toolu_${n}`, toolName: "read", content: [{ type: "text", text: `contents ${n}` }], isError: false, timestamp: STARTED });
+  // Only Sonnet 5's thinking is not tied to what came before it.
+  const checked = id !== "claude-sonnet-5";
+  const result = (n: number, timestamp = STARTED) => ({ role: "toolResult", toolCallId: `toolu_${n}`, toolName: "read", content: [{ type: "text", text: `contents ${n}` }], isError: false, timestamp });
   const text: Json = { type: "text", text: "done" };
   const update = "The write server is connected.";
   const added = { role: "system", content: update, toolsAdded: [{ ...tools[0], name: "write", description: "Write a file" }], timestamp: STARTED };
-  const later = Date.now() + 2 * DAY;
+  const [second, third, fourth, fifth] = [STARTED + DAY, STARTED + 2 * DAY, STARTED + 3 * DAY, STARTED + 4 * DAY] as [number, number, number, number];
   const steps: Array<{ name: string; send: Json[]; reply: Json; tz: string; reasoning: string; compact?: boolean }> = [
     { name: "opening", send: [user("read x")], reply: call(1), tz: day!, reasoning: "high" },
     { name: "tool result", send: [result(1)], reply: call(2), tz: day!, reasoning: "high" },
     { name: "second tool result", send: [result(2)], reply: text, tz: day!, reasoning: "high" },
-    { name: "user turn on the next day", send: [user("and then?", STARTED + DAY)], reply: call(3), tz: nextDay!, reasoning: "high" },
+    { name: "user turn on the next day", send: [user("and then?", second)], reply: call(3), tz: nextDay!, reasoning: "high" },
     { name: "tool result with a tool added", send: [result(3), added], reply: text, tz: nextDay!, reasoning: "high" },
-    { name: "user turn at another effort", send: [user("go on", STARTED + DAY)], reply: call(4), tz: nextDay!, reasoning: "medium" },
-    { name: "tool result after it", send: [result(4)], reply: call(5), tz: nextDay!, reasoning: "medium" },
-    { name: "compaction inside the tool loop", send: [result(5)], reply: call(6), tz: nextDay!, reasoning: "medium", compact: true },
-    { name: "tool result after the compaction", send: [result(6)], reply: text, tz: nextDay!, reasoning: "medium" },
-    { name: "user turn two days later", send: [user("and now?", later)], reply: text, tz: nextDay!, reasoning: "medium" },
+    { name: "user turn at another effort", send: [user("go on", second)], reply: call(4), tz: nextDay!, reasoning: "medium" },
+    { name: "tool result with a user message of the third day", send: [result(4, second), user("wait", third)], reply: call(5), tz: nextDay!, reasoning: "medium" },
+    { name: "tool result after it", send: [result(5, third)], reply: call(6), tz: nextDay!, reasoning: "medium" },
+    { name: "compaction inside the tool loop", send: [result(6, third)], reply: call(7), tz: nextDay!, reasoning: "medium", compact: true },
+    { name: "tool result after the compaction", send: [result(7, fourth)], reply: text, tz: nextDay!, reasoning: "medium" },
+    { name: "user turn on the fifth day", send: [user("and now?", fifth)], reply: text, tz: nextDay!, reasoning: "medium" },
+    { name: "user turn after it", send: [user("thanks", fifth)], reply: text, tz: nextDay!, reasoning: "medium" },
   ];
+  // Pi compacts on the fourth day, so that is the day the conversation starts from then on.
+  let clock = STARTED;
   let history: Json[] = [];
   let thoughts: Json[] = [];
   let days: string[] = [];
@@ -316,6 +321,7 @@ async function appendOnly(id: string, toolChanges: boolean): Promise<void> {
   let updated = false;
   for (const [n, step] of steps.entries()) {
     history.push(...step.send);
+    clock = Math.max(clock, ...step.send.map((message) => Number(message["timestamp"])));
     for (const message of step.send) {
       const sentAt = Number(message["timestamp"]);
       if (message["role"] === "user" && sentAt !== STARTED) days.push(newDay(sentAt));
@@ -323,10 +329,11 @@ async function appendOnly(id: string, toolChanges: boolean): Promise<void> {
     if (step.compact) {
       // Pi keeps the last user turn, with its loop still open, and leaves system messages out.
       const kept = history.findLastIndex((message) => message["role"] === "user");
-      // Replies carry the real time, so the summary is newer than those before it and older than the next one.
-      const [summary] = convertToLlm([{ role: "compactionSummary", summary: "earlier work", tokensBefore: 1, timestamp: Date.now() }]);
+      clock = fourth;
+      const [summary] = convertToLlm([{ role: "compactionSummary", summary: "earlier work", tokensBefore: 1, timestamp: clock }]);
       history = [summary as unknown as Json, ...history.slice(kept)];
-      thoughts = hasPrefixCheck(id) ? [] : thoughts.slice(-2);
+      // The turn of the third day holds two replies.
+      thoughts = checked ? [] : thoughts.slice(-2);
       [days, updated, previous] = [[], false, undefined];
     }
     const { final, bodies, built } = await run(history, {
@@ -337,7 +344,8 @@ async function appendOnly(id: string, toolChanges: boolean): Promise<void> {
     if (final?.["type"] !== "done" || !reply || bodies.length !== 1) {
       fail(`${step.name}: ended with ${String(final?.["type"])}, ${bodies.length} upstream requests: ${String((final?.["error"] as Json | undefined)?.["errorMessage"] ?? "")}`);
     }
-    history.push(reply!);
+    // The provider stamps a reply with the real time; the scenario has its own.
+    history.push({ ...reply!, timestamp: clock });
     // The check proves nothing unless the CLI wrote its dates and sent the earlier thinking.
     const date = /Today's date is ([\d-]+)/.exec(JSON.stringify(built[0]))?.[1];
     if (date) dates.add(date);

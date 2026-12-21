@@ -239,23 +239,28 @@ export function hasPrefixCheck(model: unknown): boolean {
  * Leave out the thinking of kept turns: those Pi keeps unchanged after a
  * compaction summary. It was signed for the messages the summary replaced, so
  * it can no longer pass Anthropic's prefix check, not even in a turn whose
- * tool loop is still open. A kept turn is older than the summary before it, so
- * every later request leaves out the same thinking. Runs before anything
- * counts assistant frames.
+ * tool loop is still open. The kept turns are the messages right after the
+ * summary that are older than it. A later message with an older timestamp, as
+ * after a clock change, is not one of them. Every later request leaves out the
+ * same thinking. Runs before anything counts assistant frames.
  */
 export function omitKeptThinking(messages: Message[]): { messages: Message[]; turns: number } {
   const start = messages.findIndex(isCompactionSummary);
   const summary = messages[start];
   if (!summary) return { messages, turns: 0 };
+  const next = messages.findIndex((message, index) => index > start && !(message.timestamp < summary.timestamp));
+  const end = next < 0 ? messages.length : next;
   let turns = 0;
   const output = messages.map((message, index): Message => {
-    if (index < start || message.role !== "assistant" || !(message.timestamp < summary.timestamp)) return message;
+    if (index <= start || index >= end || message.role !== "assistant") return message;
     const carrier = matchingCarrier(message);
-    if (!carrier?.messages.some((native) => hasPrefixCheck(native.model) && native.content.some(isThinking))) return message;
+    const invalid = (native: NativeAssistantMessage): boolean => hasPrefixCheck(native.model) && native.content.some(isThinking);
+    if (!carrier?.messages.some(invalid)) return message;
     turns += 1;
     const natives = carrier.messages
-      .map((native) => ({ ...native, content: native.content.filter((block) => !isThinking(block)) }))
+      .map((native) => invalid(native) ? { ...native, content: native.content.filter((block) => !isThinking(block)) } : native)
       .filter((native) => native.content.length > 0);
+    // The rewritten carrier decides what is sent; the visible message only has to match it.
     const kept = { ...message, content: message.content.filter((block) => block.type !== "thinking") };
     return {
       ...kept,
@@ -441,7 +446,8 @@ export function prepareHistory(
         // Without a matching carrier, thinking has no usable signature. As
         // text, Claude would read it as part of its earlier reply, which can
         // also draw a reasoning_extraction refusal, so it is left out.
-        if (message.content.some((block) => block.type === "thinking" && hasText(block.thinking))) {
+        // A signed block counts even without readable text.
+        if (message.content.some((block) => block.type === "thinking" && (hasText(block.thinking) || block.thinkingSignature))) {
           replayAdjustments.push({ kind: "thinkingOmitted" });
         }
         const blocks: NativeContentBlock[] = [];

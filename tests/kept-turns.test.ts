@@ -34,7 +34,7 @@ const summary = (timestamp: number): Message =>
   convertToLlm([{ role: "compactionSummary", summary: "earlier work", tokensBefore: 1, timestamp }])[0]!;
 
 const plan = (messages: Message[], options = {}) => planRequest(
-  nativeModel({ id: "claude-opus-5-6", compat: { supportsMidConvoToolChanges: true } }),
+  nativeModel({ id: "claude-opus-5-6", compat: { supportsMidConvoToolChanges: true }, thinkingLevelMap: { low: "low", high: "high" } }),
   { messages: [{ role: "system", content: "base", toolsAdded: [tool], timestamp: 0 }, ...messages] } as unknown as TranscriptContext,
   options, {}, "claude-opus-5-6",
 );
@@ -67,6 +67,39 @@ test("a kept turn of thinking alone is omitted, and assistant frames are still c
   assert.equal(planned.turnEfforts.length, 1);
   assert.equal(planned.frames.filter((frame) => frame.type === "assistant").length, 1);
   assert.deepEqual(planned.replayAdjustments, [{ kind: "keptThinkingOmitted", turns: 2 }, { kind: "turnOmitted" }]);
+});
+
+test("only the turns right after the summary count as kept, even after a clock change", () => {
+  const planned = plan([
+    summary(NOON + 100), user("kept", NOON), reply(1, NOON + 1), user("new", NOON + 200), reply(2, NOON + 201),
+    user("clock set back", NOON + 50), reply(3, NOON + 51), user("next", NOON + 300),
+  ]);
+  assert.deepEqual(thoughts(planned), ["thought 2", "thought 3"]);
+  assert.deepEqual(planned.replayAdjustments, [{ kind: "keptThinkingOmitted", turns: 1 }]);
+});
+
+test("each native message of a carrier is judged by its own model", () => {
+  const message = reply(1, NOON + 1, "c1");
+  message.content.unshift({ type: "thinking", thinking: "checked", thinkingSignature: "signed 0" });
+  const calling = { type: "tool_use" as const, id: "c1", name: "mcp__pi__read", input: {} };
+  message.diagnostics = [encodeCarrier([
+    { role: "assistant", model: "claude-opus-5-6", content: [{ type: "thinking", thinking: "checked", signature: "signed 0" }], stop_reason: "end_turn" },
+    { role: "assistant", model: "claude-haiku-4-5", content: [{ type: "thinking", thinking: "thought 1", signature: "signed 1" }, calling], stop_reason: "tool_use" },
+  ], messageProjection(message))];
+  assert.deepEqual(thoughts(plan([summary(NOON + 100), user("kept", NOON), message, result("c1", NOON + 2)])), ["thought 1"]);
+});
+
+test("a later update and effort keep their place around an omitted turn", () => {
+  const system = { role: "system", content: "The server is connected.", timestamp: NOON + 5 } as unknown as Message;
+  const at = (message: AssistantMessage, level: "high" | "low") => ({ ...message, providerThinkingLevel: level });
+  const planned = plan([
+    summary(NOON + 100), user("kept", NOON), at(reply(1, NOON + 1, null), "high"), user("on", NOON + 2), at(reply(2, NOON + 3), "low"),
+    user("next", NOON + 200), at(reply(3, NOON + 201), "high"), { ...system, timestamp: NOON + 202 }, user("last", NOON + 203),
+  ]);
+  // Two replies are sent; the update follows both, and each effort stays with its own reply.
+  assert.deepEqual(planned.nativeTranscript?.systemInjections.map(({ beforeAssistant }) => beforeAssistant), [null]);
+  assert.equal(planned.nativeTranscript?.assistantFrames, 2);
+  assert.deepEqual(planned.turnEfforts, ["low", "high"]);
 });
 
 test("thinking stays without a compaction, and on models without a prefix check", () => {

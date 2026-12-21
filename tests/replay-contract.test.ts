@@ -80,7 +80,7 @@ test("omits an edited turn left with only empty signed thinking", () => {
   ], declared);
 
   assert.deepEqual(shape(replayed.frames), [["text:go", "text:again"]]);
-  assert.deepEqual(replayed.replayAdjustments, [{ kind: "turnOmitted" }]);
+  assert.deepEqual(replayed.replayAdjustments, [{ kind: "thinkingOmitted" }, { kind: "turnOmitted" }]);
 });
 
 test("never sends whitespace-only text, and omits a turn left empty by it", () => {
