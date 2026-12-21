@@ -147,7 +147,9 @@ Leaving the date where the CLI puts it (next section) kept the cached prefix but
 - **Subscription login.** The bodies the CLI builds with a real login, captured before anything was sent, also carry a session reminder with the account's email address. With the change they are append-only on Opus 5.6, Fable 5.1 and Sonnet 5.
 - **Local sessions, an estimate.** After a reply with at least 1,000 thinking tokens, the next request on Fable 5.2 had grown by too little to contain that thinking in 28 of 30 steps on v0.10.0, and in none of 24 steps before. The two groups are weeks apart, and no response header was recorded, so this does not prove the cause.
 
-Not measured: what the API does with such a request on this transport, and the cache read share after the change.
+- **Paid requests, 2026-12-22.** `warm --paid` on Haiku 5.5, Pi 1.10.0 and Claude Code 2.1.354, on a catalog with tool changes on. The second and third requests read 29,535 and 29,929 tokens, which is everything the earlier requests had written. The read shares were 64.46% and 65.25%, because the second request grew by about 45 KB. In a loopback run of the same scenario, that growth was a system prompt update appended when an MCP server finished connecting.
+
+Not measured: whether the API keeps the replayed thinking after the change.
 
 #### Date line and date changes
 

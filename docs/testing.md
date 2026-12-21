@@ -59,7 +59,7 @@ The current maintainer installation is Pi 1.9.1 with Claude Code 2.1.346 on macO
 - Replayed thinking, as a temporary loopback check on Opus 5.5 and Haiku 5.5: signed thinking restored from the carrier was sent in the next request. Whether the API accepts it on this version was not checked.
 - `npm run check` and `npm test` with the development dependencies on Pi 1.9.1.
 
-Warm cache (`warm --paid`, no prior session) last ran on Pi 1.9.1 with Claude Code 2.1.345, shortly before the update to 2.1.346: three successful requests, one upstream request each, stable Pi prompt and tool hashes, and cache reads of 0%, 97.86% and 98.96%.
+Warm cache (`warm --paid`, no prior session) last ran on Pi 1.10.0 with Claude Code 2.1.354: three successful requests, one upstream request each, stable Pi prompt and tool hashes, and cache reads of 0%, 64.46% and 65.25%. Each request read everything the earlier ones had written; the rest was a system prompt update that arrived during the run (see [Append-only requests](transport-measurements.md#append-only-requests)). On Pi 1.9.1 with Claude Code 2.1.345, without such an update, the reads were 0%, 97.86% and 98.96%.
 
 Claude Code 2.1.263, 2.1.281, 2.1.290, 2.1.296 and 2.1.299 accept `text_not_typed` but ignore it: with the marker set, `@path` was still read and `/cost` still answered locally. That is why the floor is 2.1.300.
 
