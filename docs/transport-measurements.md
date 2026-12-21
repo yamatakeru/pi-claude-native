@@ -151,6 +151,22 @@ Leaving the date where the CLI puts it (next section) kept the cached prefix but
 
 Not measured: whether the API keeps the replayed thinking after the change.
 
+### Compaction, new days and uncached summaries
+
+Five paid requests on Haiku 5.5, Claude Code 2.1.354, on 2026-12-22, sent through `streamClaudeNative` with a subscription login. All returned 200 with one upstream request each, no denied retry and no prefix-mismatch header.
+
+| Request | Uncached input | Cache read | Cache write |
+|---|---|---|---|
+| Opening, signed thinking and a tool call | 354 | 0 | 568 |
+| Tool result, signed thinking and a second call | 2 | 568 | 17,581 |
+| Summary with `cacheRetention: "none"` | 17,559 | 0 | 0 |
+| After a compaction inside that tool loop, without the thinking of its two turns | 2 | 0 | 18,246 |
+| Next user turn, dated a day later | 4 | 18,246 | 409 |
+
+- The API accepted the open tool loop without its thinking, and the model finished the task.
+- Asked for the date, the model gave the later day, which only the stated new day carried.
+- Not shown: whether thinking written after the compaction was read, and how Opus, Sonnet and Fable answer the same requests.
+
 #### Date line and date changes
 
 This placement shipped in v0.10.0 and is superseded by the section above.

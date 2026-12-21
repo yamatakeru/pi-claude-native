@@ -13,6 +13,10 @@ Which Pi histories the replay accepts, and how it adjusts the parts native form 
 **Carrier**:
 The original native response stored with a Pi assistant message, including its signed thinking.
 
+**Kept turns**:
+The latest turns, which Pi leaves unchanged after a compaction summary. Their thinking was written before the compaction and is no longer valid after it.
+_Avoid_: retained turns, tail
+
 **Projection**:
 The visible parts of an assistant message (text, thinking, tool calls) that are compared with its carrier. When they differ, the carrier is not used.
 
@@ -23,7 +27,7 @@ The request path for models that accept tool changes mid-conversation, where lat
 The request path for other models, where all system messages are merged into one leading system prompt.
 
 **Replay adjustment**:
-A change the replay makes to the history under the input contract, such as replaying a tool call as text, omitting a turn, or adding a missing tool result. Each one is recorded in the request's diagnostics.
+A change the replay makes to the history under the input contract, such as replaying a tool call as text, leaving out thinking, omitting a turn, or adding a missing tool result. Each one is recorded in the request's diagnostics.
 
 ## Relay
 

@@ -19,8 +19,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { convertToLlm } from "@earendil-works/pi-coding-agent";
 import { defaultDeps, streamClaudeNative, type CallDeps } from "../src/stream.ts";
 import { PROVIDER_ID } from "../src/models.ts";
+import { hasPrefixCheck } from "../src/replay.ts";
 import { CONFLICTING_BACKEND_VARS } from "../src/request.ts";
 
 type Json = Record<string, unknown>;
@@ -80,7 +82,14 @@ const readAnswer = (partialJson: string, name = "mcp__pi__read") => answer(
 );
 
 const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-const user = (text: string) => ({ role: "user", content: [{ type: "text", text }], timestamp: STARTED });
+const user = (text: string, timestamp = STARTED) => ({ role: "user", content: [{ type: "text", text }], timestamp });
+const DAY = 86_400_000;
+/** What replay adds before the first user message of a later day. */
+const newDay = (timestamp: number): string => {
+  const date = new Date(timestamp);
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `Environment update: today's date is now ${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}.`;
+};
 const assistant = (content: Json[], stopReason = "stop") => ({
   role: "assistant", content, api: "claude-native", provider: PROVIDER_ID, model: MODEL, usage: zero, stopReason, timestamp: STARTED,
 });
@@ -110,6 +119,7 @@ interface RunOptions {
   tz?: string;
   /** Pi's thinking level; "medium" by default on a reasoning model. */
   reasoning?: string;
+  cacheRetention?: string;
 }
 
 async function run(messages: Json[], options: RunOptions = {}): Promise<Run> {
@@ -170,6 +180,7 @@ async function run(messages: Json[], options: RunOptions = {}): Promise<Run> {
       ...(options.tz ? { TZ: options.tz } : {}),
     },
     ...(model.reasoning ? { reasoning: options.reasoning ?? "medium" } : {}),
+    ...(options.cacheRetention ? { cacheRetention: options.cacheRetention } : {}),
   } as any, deps);
   let final: Json | undefined;
   try {
@@ -265,10 +276,12 @@ const blocksOf = (messages: Json[], type: string): Json[] => messages
 /**
  * One conversation, request by request: each must start with the whole
  * previous request, or replayed thinking becomes invalid and the cache misses
- * (#127, #69). It covers tool results, new user turns, a date change, an
+ * (#127, #69). It covers tool results, new user turns, two date changes, an
  * effort change, and an instruction update with an added tool. On a model
  * without mid-conversation tool changes, that update must change `system` and
- * `tools` once, and nothing else.
+ * `tools` once, and nothing else. Then Pi compacts inside a tool loop: the
+ * thinking from before it must be gone on a model with a prefix check, and the
+ * thinking after it must stay (#140). A new day is stated once (#138).
  */
 async function appendOnly(id: string, toolChanges: boolean): Promise<void> {
   const model = {
@@ -282,21 +295,40 @@ async function appendOnly(id: string, toolChanges: boolean): Promise<void> {
   const text: Json = { type: "text", text: "done" };
   const update = "The write server is connected.";
   const added = { role: "system", content: update, toolsAdded: [{ ...tools[0], name: "write", description: "Write a file" }], timestamp: STARTED };
-  const steps: Array<{ name: string; send: Json[]; reply: Json; tz: string; reasoning: string }> = [
+  const later = Date.now() + 2 * DAY;
+  const steps: Array<{ name: string; send: Json[]; reply: Json; tz: string; reasoning: string; compact?: boolean }> = [
     { name: "opening", send: [user("read x")], reply: call(1), tz: day!, reasoning: "high" },
     { name: "tool result", send: [result(1)], reply: call(2), tz: day!, reasoning: "high" },
     { name: "second tool result", send: [result(2)], reply: text, tz: day!, reasoning: "high" },
-    { name: "user turn on the next day", send: [user("and then?")], reply: call(3), tz: nextDay!, reasoning: "high" },
+    { name: "user turn on the next day", send: [user("and then?", STARTED + DAY)], reply: call(3), tz: nextDay!, reasoning: "high" },
     { name: "tool result with a tool added", send: [result(3), added], reply: text, tz: nextDay!, reasoning: "high" },
-    { name: "user turn at another effort", send: [user("go on")], reply: call(4), tz: nextDay!, reasoning: "medium" },
-    { name: "tool result after it", send: [result(4)], reply: text, tz: nextDay!, reasoning: "medium" },
+    { name: "user turn at another effort", send: [user("go on", STARTED + DAY)], reply: call(4), tz: nextDay!, reasoning: "medium" },
+    { name: "tool result after it", send: [result(4)], reply: call(5), tz: nextDay!, reasoning: "medium" },
+    { name: "compaction inside the tool loop", send: [result(5)], reply: call(6), tz: nextDay!, reasoning: "medium", compact: true },
+    { name: "tool result after the compaction", send: [result(6)], reply: text, tz: nextDay!, reasoning: "medium" },
+    { name: "user turn two days later", send: [user("and now?", later)], reply: text, tz: nextDay!, reasoning: "medium" },
   ];
-  const history: Json[] = [];
+  let history: Json[] = [];
+  let thoughts: Json[] = [];
+  let days: string[] = [];
   const dates = new Set<string>();
   let previous: ReturnType<typeof comparable> | undefined;
   let updated = false;
   for (const [n, step] of steps.entries()) {
     history.push(...step.send);
+    for (const message of step.send) {
+      const sentAt = Number(message["timestamp"]);
+      if (message["role"] === "user" && sentAt !== STARTED) days.push(newDay(sentAt));
+    }
+    if (step.compact) {
+      // Pi keeps the last user turn, with its loop still open, and leaves system messages out.
+      const kept = history.findLastIndex((message) => message["role"] === "user");
+      // Replies carry the real time, so the summary is newer than those before it and older than the next one.
+      const [summary] = convertToLlm([{ role: "compactionSummary", summary: "earlier work", tokensBefore: 1, timestamp: Date.now() }]);
+      history = [summary as unknown as Json, ...history.slice(kept)];
+      thoughts = hasPrefixCheck(id) ? [] : thoughts.slice(-2);
+      [days, updated, previous] = [[], false, undefined];
+    }
     const { final, bodies, built } = await run(history, {
       model, tz: step.tz, reasoning: step.reasoning,
       reply: thinkingAnswer(id, n, step.reply),
@@ -311,7 +343,11 @@ async function appendOnly(id: string, toolChanges: boolean): Promise<void> {
     if (date) dates.add(date);
     const current = comparable(bodies[0]!);
     const thinking = blocksOf(current.messages, "thinking");
-    if (!isDeepStrictEqual(thinking, Array.from({ length: n }, (_, k) => thinkingBlock(k)))) fail(`${step.name}: replayed thinking differs from the replies: ${JSON.stringify(thinking)}`);
+    if (!isDeepStrictEqual(thinking, thoughts)) fail(`${step.name}: replayed thinking differs from the replies: ${JSON.stringify(thinking)}`);
+    thoughts.push(thinkingBlock(n));
+    const stated = userTexts(bodies[0]).filter((line) => line.startsWith("Environment update"));
+    // Two messages of one day state it once.
+    if (!isDeepStrictEqual(stated, [...new Set(days)])) fail(`${step.name}: stated days ${JSON.stringify(stated)}, expected ${JSON.stringify([...new Set(days)])}`);
     if (!JSON.stringify(bodies[0]!["messages"]).includes('"cache_control"')) fail(`${step.name}: no message cache breakpoint`);
     // Equal prefixes prove nothing if the update never reached the request.
     const updates = step.send.includes(added);
@@ -332,6 +368,21 @@ async function appendOnly(id: string, toolChanges: boolean): Promise<void> {
     previous = current;
   }
   if (dates.size !== 2) fail(`Claude Code wrote ${dates.size} different dates, expected 2`);
+}
+
+/**
+ * Pi asks for no caching on a one-off summary, whose prompt no later request
+ * reads. The same request without that option must carry cache markers, or
+ * this proves nothing (#142).
+ */
+async function uncachedSummary(): Promise<void> {
+  const ask = [user("Summarize this conversation: ...")];
+  const model = { id: "claude-opus-5-6", reasoning: true, contextWindow: 1_000_000, thinkingLevelMap: { off: null, medium: "medium" } };
+  for (const [cacheRetention, cached] of [["none", false], ["short", true]] as const) {
+    const { final, bodies } = await run(ask, { model, cacheRetention });
+    if (final?.["type"] !== "done" || bodies.length !== 1) fail(`${cacheRetention}: ended with ${String(final?.["type"])}, ${bodies.length} upstream requests`);
+    if (JSON.stringify(bodies[0]).includes('"cache_control"') !== cached) fail(`${cacheRetention}: the request is ${cached ? "not " : ""}marked for the cache`);
+  }
 }
 
 /**
@@ -380,6 +431,7 @@ const scenarios: Record<string, () => Promise<void>> = {
   // Anthropic does not list it for mid-conversation tool changes.
   ...Object.fromEntries(["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-sonnet-5"]
     .map((id) => [`append-only-${id.slice("claude-".length)}`, () => appendOnly(id, id !== "claude-sonnet-5")])),
+  "uncached-summary": uncachedSummary,
   "tool-name-slip": toolNameSlip,
 };
 

@@ -305,7 +305,9 @@ async function executeCall(
     };
     options.signal?.addEventListener("abort", abortRelay, { once: true });
 
-    const childEnv = buildChildEnv({ baseEnv: mergedEnv, relayUrl: relay.url, body });
+    const childEnv = buildChildEnv({
+      baseEnv: mergedEnv, relayUrl: relay.url, body, promptCaching: options.cacheRetention !== "none",
+    });
     delete childEnv[PREFIX_HASH_ENV];
     const { command, args } = buildArgv({
       claudeBin: resolved[0],

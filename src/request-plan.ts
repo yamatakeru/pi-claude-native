@@ -15,7 +15,7 @@ import {
 import type { Api, Message, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai/compat";
 import { replaceDocsSections } from "./docs-section.js";
 import { supportsNativeToolChanges } from "./model-compat.js";
-import { prepareHistory, type ReplayAdjustment } from "./replay.js";
+import { omitKeptThinking, prepareHistory, type ReplayAdjustment } from "./replay.js";
 import { buildRequestBody, type RequestBuild } from "./request.js";
 import { replayCacheControl } from "./prompt-cache.js";
 import { prepareNativeTranscript, type NativeTranscriptPlan } from "./transcript.js";
@@ -41,13 +41,39 @@ export interface RequestPlan {
  * The day the conversation started. It comes from Pi's history, so every
  * request of the conversation states the same one.
  */
-function conversationStartDate(history: readonly Message[]): string | undefined {
-  const timestamp = history[0]?.timestamp;
+function conversationStartDate(messages: readonly Message[]): string | undefined {
+  return localDay(messages.find((message) => message.role !== "system")?.timestamp);
+}
+
+/** Local day of a timestamp, `YYYY-MM-DD`; undefined when it is unusable. */
+function localDay(timestamp: unknown): string | undefined {
   if (typeof timestamp !== "number" || !(timestamp > 0)) return undefined;
   const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) return undefined;
   const two = (value: number): string => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+}
+
+/**
+ * State each new day at the user message that brings it, in a text block of
+ * its own, as Anthropic asks of an append-only conversation. The days come from
+ * Pi's timestamps, so every later request states the same ones at the same
+ * place. A tool loop that crosses midnight waits for the next user message.
+ * Turns kept through a compaction are older than its summary and state nothing.
+ */
+function stateNewDays(messages: Message[], startDate: string | undefined): Message[] {
+  if (startDate === undefined) return messages;
+  let stated = startDate;
+  return messages.map((message) => {
+    if (message.role !== "user") return message;
+    const day = localDay(message.timestamp);
+    if (day === undefined || day <= stated) return message;
+    const content = typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content;
+    // Replay drops blank text; a date alone must not become a message.
+    if (!content.some((block) => block.type !== "text" || block.text.trim() !== "")) return message;
+    stated = day;
+    return { ...message, content: [{ type: "text", text: `Environment update: today's date is now ${day}.` }, ...content] };
+  });
 }
 
 export function planRequest(
@@ -57,8 +83,10 @@ export function planRequest(
   env: NodeJS.ProcessEnv,
   nativeModelId: string,
 ): RequestPlan {
-  const cacheControl = replayCacheControl(env, nativeModelId);
-  const messages = replaceDocsSections(context.messages);
+  const cacheControl = options.cacheRetention === "none" ? undefined : replayCacheControl(env, nativeModelId);
+  const startDate = conversationStartDate(context.messages);
+  const kept = omitKeptThinking(replaceDocsSections(context.messages));
+  const messages = stateNewDays(kept.messages, startDate);
   const nativeTranscript = options.toolChoice === "none"
     ? undefined
     : prepareNativeTranscript(messages, supportsNativeToolChanges(model.compat));
@@ -90,6 +118,7 @@ export function planRequest(
     ? new Set(getDeclaredTools(messages).map((tool) => tool.name))
     : new Set(build.toolNames);
   const { frames, replayAdjustments } = prepareHistory(history, allowedToolNames, cacheControl);
+  if (kept.turns > 0) replayAdjustments.unshift({ kind: "keptThinkingOmitted", turns: kept.turns });
   const turnEfforts = recordedTurnEfforts(history, model.thinkingLevelMap);
-  return { systemPrompt, build, nativeTranscript, frames, turnEfforts, replayAdjustments, startDate: conversationStartDate(history) };
+  return { systemPrompt, build, nativeTranscript, frames, turnEfforts, replayAdjustments, startDate };
 }
