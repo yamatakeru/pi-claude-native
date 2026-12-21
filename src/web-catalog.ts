@@ -17,6 +17,8 @@ export interface CatalogResult {
   warnings: string[];
   /** Optional capabilities left off because their source could not confirm them. */
   withheld: string[];
+  /** The mid-conversation page could not be loaded, so it neither confirmed nor withdrew tool changes. */
+  toolChangesUnread: boolean;
 }
 
 function plain(value: string): string {
@@ -143,15 +145,15 @@ function thinkingMap(name: string, thinking: string, defaultEffort: string | und
 /**
  * API IDs of the models Anthropic lists for mid-conversation tool changes.
  * The page's front matter lists the models with mid-conversation system
- * messages, and its text makes tool changes available on the same models. A
- * page that no longer says so yields no capability, never a guess.
+ * messages, and its text makes tool changes available on the same models, in
+ * beta or not. A page that no longer says so yields no capability, never a guess.
  */
 function toolChangeModels(page: string): Set<string> {
   const frontMatter = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(page)?.[1] ?? "";
   const list = /^ *supportedModels:\n((?: *- .*(?:\n|$))+)/m.exec(frontMatter)?.[1];
   if (!list) throw new Error("missing mid-conversation model availability");
   const text = page.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
-  if (!/Tool changes are in beta on the same models as mid-conversation system messages/i.test(text)) {
+  if (!/Tool changes are (?:now )?(?:in (?:public )?beta|(?:generally )?available|supported) on the same models as mid-conversation system messages/i.test(text)) {
     throw new Error("missing mid-conversation tool change availability");
   }
   const ids = list.trim().split("\n").map(line => line.replace(/^ *- */, "").trim());
@@ -163,12 +165,16 @@ function toolChangeModels(page: string): Set<string> {
 export async function loadWebCatalog(picker: DiscoveredModel[], signal: AbortSignal): Promise<CatalogResult> {
   const warnings: string[] = [];
   const withheld: string[] = [];
+  let toolChangesUnread = false;
   // Tool changes are optional: an unavailable, slow or changed page only
   // withholds them. Its own deadline leaves the refresh deadline to the rest.
   const optional = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
   const [overview, prices, efforts, toolChanges] = await Promise.all([
     document(OVERVIEW, signal), document(PRICING, signal), document(EFFORT, signal),
-    document(MID_CONVERSATION, optional).then(toolChangeModels).catch((error: unknown) => {
+    document(MID_CONVERSATION, optional).then(toolChangeModels, (error: unknown) => {
+      toolChangesUnread = true;
+      throw error;
+    }).catch((error: unknown) => {
       signal.throwIfAborted();
       withheld.push(`mid-conversation tool changes: ${error instanceof Error ? error.message : error}`);
       return new Set<string>();
@@ -232,5 +238,6 @@ export async function loadWebCatalog(picker: DiscoveredModel[], signal: AbortSig
     models: [...unique.values()].sort((a, b) => a.id.localeCompare(b.id)),
     warnings: warnings.sort(),
     withheld,
+    toolChangesUnread,
   };
 }

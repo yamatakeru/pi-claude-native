@@ -22,6 +22,7 @@ export type NativeContextStep =
   | "openingReordered"
   | "breakpointPinned"
   | "trailingContextDropped"
+  | "stepReminderDropped"
   | "startDateStated"
   | "turnStartMarked"
   | "turnEffortsPlaced";
@@ -31,6 +32,7 @@ export type NativeContextSkip =
   | "queried frame is empty"
   | "queried tool results not uniquely matched"
   | "rewrite failed"
+  | "trailing system message not recognized"
   | "turn efforts: no per-turn statement from the CLI"
   | "turn efforts: assistant messages do not match the replay";
 
@@ -46,7 +48,9 @@ const UNCACHEABLE = new Set(["thinking", "redacted_thinking"]);
 const LOOKBACK = 20;
 const MAX_BREAKPOINTS = 4;
 // The only CLI text matched by wording; on Sonnet 5 it has its own reminder tags.
-const DATE_LINE = /(?:^|\n\n)(?:Today's date is \d{4}-\d{2}-\d{2}\.|<system-reminder>\nToday's date is \d{4}-\d{2}-\d{2}\.\n<\/system-reminder>)$/;
+const DATE = String.raw`(?:Today's date is \d{4}-\d{2}-\d{2}\.|<system-reminder>\nToday's date is \d{4}-\d{2}-\d{2}\.\n</system-reminder>)`;
+const DATE_LINE = new RegExp(`(?:^|\\n\\n)${DATE}$`);
+const DATE_FIRST = new RegExp(`^${DATE}(?=$|\\n\\n)`);
 
 function plain(block: unknown): unknown {
   if (!isRecord(block)) return block;
@@ -355,16 +359,25 @@ function pinBreakpoint(
 
 /**
  * Drop the CLI's trailing system message: today's date, and on some models a
- * per-step reminder. The next request does not have it. Runs after its marker
- * has moved to replayed content; a message that still holds a marker or a
- * setting is left as built.
+ * per-step reminder after it. The next request has neither, so keeping either
+ * would invalidate the thinking written after it. The reminder is not matched
+ * by wording, because Anthropic can change it remotely; it is reported. Runs
+ * after the marker has moved to replayed content. A message that does not
+ * start with the date, or holds a marker or a setting, is left as built.
  */
-function dropTrailingContext(messages: Message[]): boolean {
+function dropTrailingContext(messages: Message[], report: NativeContextReport): void {
   const last = messages[messages.length - 1];
-  if (last?.role !== "system" || last === environmentMessage(messages)) return false;
-  if (joinedText(last.content) === null || Object.keys(last).length !== 2) return false;
+  if (last?.role !== "system" || last === environmentMessage(messages)) return;
+  const content = last.content;
+  const first = Array.isArray(content) ? (content[0] as Block | undefined)?.["text"] : content;
+  const date = typeof first === "string" ? DATE_FIRST.exec(first)?.[0] : undefined;
+  if (date === undefined || joinedText(content) === null || Object.keys(last).length !== 2) {
+    report.skipped.push("trailing system message not recognized");
+    return;
+  }
   messages.pop();
-  return true;
+  report.applied.push("trailingContextDropped");
+  if (joinedText(content) !== date) report.applied.push("stepReminderDropped");
 }
 
 /**
@@ -492,7 +505,7 @@ export function stabilizeNativeRequest(
   // Both or neither: the model keeps today's date unless it gets the start date.
   if (startDate !== undefined && stateStartDate(messages, startDate)) {
     report.applied.push("startDateStated");
-    if (dropTrailingContext(messages)) report.applied.push("trailingContextDropped");
+    dropTrailingContext(messages, report);
   }
   return report;
 }

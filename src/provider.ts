@@ -5,6 +5,7 @@ import type {
 import type { Provider } from "@earendil-works/pi-ai";
 import { nativeModel, PROVIDER_ID } from "./models.js";
 import { lazyStream } from "./lazy-stream.js";
+import { supportsNativeToolChanges } from "./model-compat.js";
 import { declaredPromptCache } from "./prompt-cache.js";
 
 export { PROVIDER_ID };
@@ -12,6 +13,7 @@ export { PROVIDER_ID };
 export function createClaudeNativeProvider(report: (message: string) => void): Provider {
   let models: Model<Api>[] = [];
   let refreshedAt = 0;
+  const current = (model: Model<Api>): Model<Api> => withCatalogCompat(model, models);
   return {
     id: PROVIDER_ID,
     name: "Claude Native",
@@ -33,7 +35,8 @@ export function createClaudeNativeProvider(report: (message: string) => void): P
             models = context.stored!.models
               .filter((model): model is Model<Api> => (model.type ?? "chat") === "chat")
               .map(model => withPromptCache({ ...model, name: `${model.name} (last verified snapshot)` }));
-            refreshedAt = context.stored!.checkedAt!;
+            // Without any tool-change model, the page was not readable then (#128): try again soon.
+            refreshedAt = models.some(model => supportsNativeToolChanges(model.compat)) ? context.stored!.checkedAt! : 0;
           } });
         }
         return;
@@ -48,16 +51,23 @@ export function createClaudeNativeProvider(report: (message: string) => void): P
         const picker = await discoverModels(signal);
         const result = await loadWebCatalog(picker, signal);
         signal.throwIfAborted();
-        const accepted = await context.publish({ persist: { models: result.models, checkedAt: Date.now() }, update: () => {
-          models = result.models.map(withPromptCache);
-          refreshedAt = Date.now();
+        // A page that did not load keeps the last confirmed answer: losing it would
+        // change the request shape of running conversations. A page that loaded
+        // and no longer confirms the feature turns it off.
+        const confirmed = new Set(result.toolChangesUnread
+          ? models.filter(model => supportsNativeToolChanges(model.compat)).map(model => model.id) : []);
+        const refreshed = result.models.map((model): Model<Api> =>
+          confirmed.has(model.id) ? { ...model, compat: { supportsMidConvoToolChanges: true } } : model);
+        const accepted = await context.publish({ persist: { models: refreshed, checkedAt: Date.now() }, update: () => {
+          models = refreshed.map(withPromptCache);
+          refreshedAt = result.toolChangesUnread ? 0 : Date.now();
         } });
         if (!accepted) return;
         if (result.warnings.length) {
           report(`Claude Native excluded models with incomplete metadata:\n${result.warnings.join("\n")}`);
         }
         if (result.withheld.length) {
-          report(`Claude Native left optional features off because Anthropic's docs did not confirm them:\n${result.withheld.join("\n")}`);
+          report(`Claude Native could not confirm optional features in Anthropic's docs and left them ${confirmed.size ? "as last confirmed" : "off"}:\n${result.withheld.join("\n")}`);
         }
         if (!result.models.length) throw new Error("No Claude models have complete, verified metadata");
       } catch (error) {
@@ -68,9 +78,19 @@ export function createClaudeNativeProvider(report: (message: string) => void): P
         throw new Error(message, { cause: error });
       }
     },
-    stream: (model, context, options) => streamSimple(model, context, options as SimpleStreamOptions),
-    streamSimple,
+    stream: (model, context, options) => streamSimple(current(model), context, options as SimpleStreamOptions),
+    streamSimple: (model, context, options) => streamSimple(current(model), context, options),
   };
+}
+
+/**
+ * Pi keeps the model object a session started with, so a refreshed capability
+ * would reach an open session only when the user selects the model again. The
+ * model's own settings, such as an override in models.json, win.
+ */
+export function withCatalogCompat(model: Model<Api>, catalog: readonly Model<Api>[]): Model<Api> {
+  const compat = catalog.find(({ id }) => id === model.id)?.compat;
+  return compat ? { ...model, compat: { ...compat, ...model.compat } } : model;
 }
 
 function withPromptCache(model: Model<Api>): Model<Api> {

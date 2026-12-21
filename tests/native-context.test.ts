@@ -188,7 +188,8 @@ test("#127 each request starts with the whole previous one, across a date change
   assert.deepEqual(third!.slice(0, second!.length), second);
   assert.equal(third!.length, second!.length + 2);
   assert.deepEqual(opening.result.report.applied, ["reminderDropped", "breakpointPinned", "startDateStated"]);
-  assert.deepEqual(step.result.report.applied, ["toolResultRestored", "breakpointPinned", "startDateStated", "trailingContextDropped"]);
+  assert.deepEqual(step.result.report.applied, ["toolResultRestored", "breakpointPinned", "startDateStated", "trailingContextDropped", "stepReminderDropped"]);
+  assert.deepEqual(next.result.report.applied.slice(-1), ["trailingContextDropped"]);
 });
 
 test("#127 a date in its own reminder tags is replaced too", () => {
@@ -206,16 +207,24 @@ test("#127 a date in its own reminder tags is replaced too", () => {
   assert.deepEqual((body["messages"] as unknown[])[1], { role: "system", content: [{ type: "text", text: environment }, STARTED] });
 });
 
-test("#127 a trailing message that is more than CLI text stays", () => {
-  const trailing = { role: "system", content: [{ type: "text", text: DATE }], output_config: { effort: "low" } };
-  const { result, body } = run(
-    { messages: [...fableLoop, { role: "user", content: [readResult] }, trailing] },
-    [readResult],
-    START,
-  );
-  assert.ok(!result.report.applied.includes("trailingContextDropped"));
-  assert.deepEqual((body["messages"] as unknown[]).at(-1), trailing);
-});
+for (const [name, trailing] of [
+  ["carries a setting", { role: "system", content: [{ type: "text", text: DATE }], output_config: { effort: "low" } }],
+  ["does not start with the date", { role: "system", content: "Unrelated instruction that must remain." }],
+  ["only mentions the date", { role: "system", content: [{ type: "text", text: `${DATE} is what the user said.` }] }],
+  ["has the date after other text", { role: "system", content: [{ type: "text", text: "Instruction." }, { type: "text", text: DATE }] }],
+  ["holds a block that is not text", { role: "system", content: [{ type: "text", text: DATE }, { type: "tool_removal", tool: { type: "tool_reference", name: "x" } }] }],
+] as const) {
+  test(`#127 a trailing message that ${name} stays and is reported`, () => {
+    const { result, body } = run(
+      { messages: [...fableLoop, { role: "user", content: [readResult] }, trailing] },
+      [readResult],
+      START,
+    );
+    assert.ok(!result.report.applied.includes("trailingContextDropped"));
+    assert.deepEqual(result.report.skipped, ["trailing system message not recognized"]);
+    assert.deepEqual((body["messages"] as unknown[]).at(-1), trailing);
+  });
+}
 
 const toolTurn = (results: unknown[]) => ({
   messages: [

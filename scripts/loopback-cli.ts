@@ -48,6 +48,8 @@ const answer = (block: Json, delta: Json, stopReason: string): Upstream => ({
     { type: "message_stop" },
   ]),
 });
+/** The thinking block of reply `n`, as the next requests must replay it. */
+const thinkingBlock = (n: number): Json => ({ type: "thinking", thinking: `thought ${n}`, signature: `c2lnbmF0dXJl${n}` });
 /** A reply of signed thinking and one more block, as the model that wrote it streams them. */
 const thinkingAnswer = (model: string, n: number, block: Json): Upstream => {
   const isCall = block["type"] === "tool_use";
@@ -57,7 +59,8 @@ const thinkingAnswer = (model: string, n: number, block: Json): Upstream => {
     body: sse([
       { type: "message_start", message: { id: `msg_${n}`, type: "message", role: "assistant", model, content: [], usage } },
       { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
-      { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: `c2lnbmF0dXJl${n}` } },
+      { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: thinkingBlock(n)["thinking"] } },
+      { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: thinkingBlock(n)["signature"] } },
       { type: "content_block_stop", index: 0 },
       { type: "content_block_start", index: 1, content_block: isCall ? { ...block, input: {} } : { ...block, text: "" } },
       { type: "content_block_delta", index: 1, delta: isCall
@@ -254,19 +257,22 @@ function comparable(body: Json): { head: unknown; messages: Json[] } {
   return { head: { system: plain["system"], tools: plain["tools"] }, messages };
 }
 
-const thinkingBlocks = (body: Json): number => (body["messages"] as Json[])
+/** The content blocks of every message of one type. */
+const blocksOf = (messages: Json[], type: string): Json[] => messages
   .flatMap((message) => Array.isArray(message["content"]) ? (message["content"] as Json[]) : [])
-  .filter((block) => block["type"] === "thinking").length;
+  .filter((block) => block["type"] === type);
 
 /**
  * One conversation, request by request: each must start with the whole
  * previous request, or replayed thinking becomes invalid and the cache misses
  * (#127, #69). It covers tool results, new user turns, a date change, an
- * effort change and an added tool.
+ * effort change, and an instruction update with an added tool. On a model
+ * without mid-conversation tool changes, that update must change `system` and
+ * `tools` once, and nothing else.
  */
-async function appendOnly(id: string): Promise<void> {
+async function appendOnly(id: string, toolChanges: boolean): Promise<void> {
   const model = {
-    id, reasoning: true, contextWindow: 1_000_000, compat: { supportsMidConvoToolChanges: true },
+    id, reasoning: true, contextWindow: 1_000_000, ...(toolChanges ? { compat: { supportsMidConvoToolChanges: true } } : {}),
     thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" },
   };
   // UTC-11 and UTC+14 are on different dates at any moment.
@@ -274,7 +280,8 @@ async function appendOnly(id: string): Promise<void> {
   const call = (n: number): Json => ({ type: "tool_use", id: `toolu_${n}`, name: "mcp__pi__read", input: { path: "x" } });
   const result = (n: number) => ({ role: "toolResult", toolCallId: `toolu_${n}`, toolName: "read", content: [{ type: "text", text: `contents ${n}` }], isError: false, timestamp: STARTED });
   const text: Json = { type: "text", text: "done" };
-  const added = { role: "system", content: "", toolsAdded: [{ ...tools[0], name: "write", description: "Write a file" }], timestamp: STARTED };
+  const update = "The write server is connected.";
+  const added = { role: "system", content: update, toolsAdded: [{ ...tools[0], name: "write", description: "Write a file" }], timestamp: STARTED };
   const steps: Array<{ name: string; send: Json[]; reply: Json; tz: string; reasoning: string }> = [
     { name: "opening", send: [user("read x")], reply: call(1), tz: day!, reasoning: "high" },
     { name: "tool result", send: [result(1)], reply: call(2), tz: day!, reasoning: "high" },
@@ -287,6 +294,7 @@ async function appendOnly(id: string): Promise<void> {
   const history: Json[] = [];
   const dates = new Set<string>();
   let previous: ReturnType<typeof comparable> | undefined;
+  let updated = false;
   for (const [n, step] of steps.entries()) {
     history.push(...step.send);
     const { final, bodies, built } = await run(history, {
@@ -301,10 +309,23 @@ async function appendOnly(id: string): Promise<void> {
     // The check proves nothing unless the CLI wrote its dates and sent the earlier thinking.
     const date = /Today's date is ([\d-]+)/.exec(JSON.stringify(built[0]))?.[1];
     if (date) dates.add(date);
-    if (thinkingBlocks(bodies[0]!) !== n) fail(`${step.name}: ${thinkingBlocks(bodies[0]!)} thinking blocks sent, expected ${n}`);
     const current = comparable(bodies[0]!);
+    const thinking = blocksOf(current.messages, "thinking");
+    if (!isDeepStrictEqual(thinking, Array.from({ length: n }, (_, k) => thinkingBlock(k)))) fail(`${step.name}: replayed thinking differs from the replies: ${JSON.stringify(thinking)}`);
+    if (!JSON.stringify(bodies[0]!["messages"]).includes('"cache_control"')) fail(`${step.name}: no message cache breakpoint`);
+    // Equal prefixes prove nothing if the update never reached the request.
+    const updates = step.send.includes(added);
+    updated ||= updates;
+    const inMessages = [blocksOf(current.messages, "tool_addition").length, blocksOf(current.messages, "text").filter((block) => block["text"] === update).length];
+    const head = JSON.stringify(current.head);
+    const inHead = [head.includes('"mcp__pi__write"'), head.includes(update)];
+    const native = updated && toolChanges;
+    const collapsed = updated && !toolChanges;
+    if (!isDeepStrictEqual([inMessages, inHead], [native ? [1, 1] : [0, 0], [collapsed, collapsed]])) {
+      fail(`${step.name}: the update is in the wrong place: ${JSON.stringify({ inMessages, inHead })}`);
+    }
     if (previous) {
-      if (JSON.stringify(previous.head) !== JSON.stringify(current.head)) fail(`${step.name}: system or tools changed`);
+      if (JSON.stringify(previous.head) !== head && !(updates && collapsed)) fail(`${step.name}: system or tools changed`);
       const changed = previous.messages.findIndex((message, k) => !isDeepStrictEqual(message, current.messages[k]));
       if (changed >= 0) fail(`${step.name}: messages[${changed}] (${String(previous.messages[changed]!["role"])}) of the previous request changed or is gone`);
     }
@@ -355,9 +376,10 @@ const scenarios: Record<string, () => Promise<void>> = {
   ]),
   "control-char": rawControlCharInToolInput,
   // Models with preserved thinking, and Sonnet 5 for the cache. Fable 5.1 also gets a
-  // per-step reminder from Claude Code, and Sonnet 5 gets its date in reminder tags.
-  ...Object.fromEntries(["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-haiku-5-5", "claude-sonnet-5"]
-    .map((id) => [`append-only-${id.slice("claude-".length)}`, () => appendOnly(id)])),
+  // per-step reminder from Claude Code. Sonnet 5 gets its date in reminder tags, and
+  // Anthropic does not list it for mid-conversation tool changes.
+  ...Object.fromEntries(["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-sonnet-5"]
+    .map((id) => [`append-only-${id.slice("claude-".length)}`, () => appendOnly(id, id !== "claude-sonnet-5")])),
   "tool-name-slip": toolNameSlip,
 };
 

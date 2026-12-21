@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import type { AnyModel, RefreshModelsContext } from "@earendil-works/pi-ai";
+import { createClaudeNativeProvider, withCatalogCompat } from "../src/provider.ts";
 import { loadWebCatalog } from "../src/web-catalog.ts";
 
 const ROOT = "https://platform.claude.com/docs/en";
@@ -116,11 +121,21 @@ test("the mid-conversation page turns on tool changes for the models it lists, a
   ]);
 });
 
+for (const status of ["in beta", "available", "now generally available", "supported"]) {
+  test(`tool changes that are ${status} on the same models are on`, async (t) => {
+    const text = TOOL_CHANGES_BETA.replace("in beta", status);
+    const result = await catalogWithPage(t, midConversationPage(["claude-haiku-5-5"], text));
+    assert.deepEqual(result.withheld, []);
+    assert.deepEqual(result.models[0]?.compat, { supportsMidConvoToolChanges: true });
+  });
+}
+
 for (const [name, page, reason] of [
   ["lists something other than model IDs", midConversationPage(["all models"]), "unrecognized model in mid-conversation availability: all models"],
   ["lists no models", midConversationPage([]), "missing mid-conversation model availability"],
   ["has no front matter", TOOL_CHANGES_BETA, "missing mid-conversation model availability"],
   ["no longer offers tool changes on the same models", midConversationPage(["claude-haiku-5-5"], "Tool changes are in beta."), "missing mid-conversation tool change availability"],
+  ["says tool changes are unavailable", midConversationPage(["claude-haiku-5-5"], TOOL_CHANGES_BETA.replace("in beta", "no longer available")), "missing mid-conversation tool change availability"],
 ] as const) {
   test(`a mid-conversation page that ${name} withholds tool changes`, async (t) => {
     const result = await catalogWithPage(t, page);
@@ -147,4 +162,91 @@ test("a stalled mid-conversation page times out on its own and keeps the catalog
       });
     }));
   assert.match(warning, /^mid-conversation tool changes: Cannot load model metadata from .*: The operation was aborted due to timeout$/);
+});
+
+/** Answers the discovery handshake with an empty picker. */
+const FAKE_CLAUDE = `#!/usr/bin/env node
+process.stdin.resume();
+process.stdin.on("end", () => console.log(JSON.stringify({ type: "control_response",
+  response: { subtype: "success", request_id: "pi-picker", response: { models: [
+    { value: "haiku", resolvedModel: "claude-haiku-5-5", displayName: "Haiku 5.5", description: "" }] } } })));
+`;
+const FLAG = { supportsMidConvoToolChanges: true };
+type Stored = { models: AnyModel[]; checkedAt: number };
+
+/** One Pi process: restores the stored catalog offline, then refreshes without force, as Pi 1.10.0 does. */
+async function piProcess(t: test.TestContext, stored: Stored, page: () => Response) {
+  const root = await mkdtemp(join(tmpdir(), "pi-claude-native-catalog-"));
+  const saved = process.env["PI_CLAUDE_NATIVE_COMMAND"];
+  t.after(async () => {
+    if (saved === undefined) delete process.env["PI_CLAUDE_NATIVE_COMMAND"];
+    else process.env["PI_CLAUDE_NATIVE_COMMAND"] = saved;
+    await rm(root, { recursive: true, force: true });
+  });
+  const executable = join(root, "claude");
+  await writeFile(executable, FAKE_CLAUDE, "utf8");
+  await chmod(executable, 0o755);
+  process.env["PI_CLAUDE_NATIVE_COMMAND"] = executable;
+  let fetches = 0;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    fetches++;
+    return url === MID_CONVERSATION ? page() : new Response(TWO_MODELS[url] ?? "", { status: TWO_MODELS[url] ? 200 : 404 });
+  });
+  const store = { ...stored };
+  const provider = createClaudeNativeProvider(() => {});
+  const refresh = async (allowNetwork: boolean) => {
+    const before = fetches;
+    await provider.refreshModels!({
+      signal: new AbortController().signal, allowNetwork, force: false, stored: store,
+      publish: async ({ persist, update }: { persist?: Stored; update: () => void }) => {
+        if (persist) Object.assign(store, persist);
+        update();
+        return true;
+      },
+    } as unknown as RefreshModelsContext);
+    return fetches - before;
+  };
+  const compat = (models: readonly AnyModel[]) => models.find((model) => model.id === "claude-haiku-5-5")?.compat;
+  return { refresh, shown: () => compat(provider.getModels!()), stored: () => compat(store.models) };
+}
+
+const storedCatalog = async (t: test.TestContext, compat?: object): Promise<Stored> => {
+  const { models } = await catalogWithPage(t, midConversationPage([]));
+  return { models: models.map((model) => ({ ...model, ...(compat ? { compat } : {}) })) as AnyModel[], checkedAt: Date.now() - 60_000 };
+};
+
+test("#128 a recent stored catalog without tool changes is refreshed once, not after 15 minutes", async (t) => {
+  const pi = await piProcess(t, await storedCatalog(t), () => new Response(midConversationPage(["claude-haiku-5-5"])));
+  assert.equal(await pi.refresh(false), 0);
+  assert.equal(pi.shown(), undefined);
+  assert.ok(await pi.refresh(true) > 0);
+  assert.deepEqual([pi.shown(), pi.stored()], [FLAG, FLAG]);
+  assert.equal(await pi.refresh(true), 0);
+});
+
+test("a recent stored catalog with tool changes is not refreshed again", async (t) => {
+  const pi = await piProcess(t, await storedCatalog(t, FLAG), () => new Response("", { status: 503 }));
+  await pi.refresh(false);
+  assert.equal(await pi.refresh(true), 0);
+  assert.deepEqual(pi.shown(), FLAG);
+});
+
+test("tool changes survive a page that does not load, but not one that withdraws them", async (t) => {
+  let page = () => new Response("", { status: 503 });
+  const stored = { ...await storedCatalog(t, FLAG), checkedAt: 1 };
+  const pi = await piProcess(t, stored, () => page());
+  await pi.refresh(false);
+  await pi.refresh(true);
+  assert.deepEqual([pi.shown(), pi.stored()], [FLAG, FLAG]);
+  page = () => new Response(midConversationPage(["claude-haiku-5-5"], "Tool changes were withdrawn."));
+  assert.ok(await pi.refresh(true) > 0);
+  assert.deepEqual([pi.shown(), pi.stored()], [undefined, undefined]);
+});
+
+test("#128 an open session's model takes the refreshed capability, and its own setting wins", () => {
+  const model = (compat?: object) => ({ id: "claude-haiku-5-5", ...(compat ? { compat } : {}) }) as never;
+  const compat = (own?: object, catalog?: object) => withCatalogCompat(model(own), [model(catalog)]).compat;
+  assert.deepEqual(compat(undefined, FLAG), FLAG);
+  assert.deepEqual(compat(FLAG, undefined), FLAG);
+  assert.deepEqual(compat({ supportsMidConvoToolChanges: false }, FLAG), { supportsMidConvoToolChanges: false });
 });
