@@ -67,9 +67,12 @@ export function createClaudeNativeProvider(report: (message: string) => void): P
         if (result.warnings.length) {
           report(`Claude Native excluded models with incomplete metadata:\n${result.warnings.join("\n")}`);
         }
-        if (result.withheld.length) {
-          report(`Claude Native could not confirm optional features in Anthropic's docs and left them ${confirmed.size ? "as last confirmed" : "off"}:\n${result.withheld.join("\n")}`);
-        }
+        const withheld = [
+          ...(result.toolChangesWithheld === null ? []
+            : [`mid-conversation tool changes ${confirmed.size ? "left as last confirmed" : "off"}: ${result.toolChangesWithheld}`]),
+          ...(result.levelsWithheld === null ? [] : [result.levelsWithheld]),
+        ];
+        if (withheld.length) report(`Claude Native could not confirm optional features:\n${withheld.join("\n")}`);
         if (!result.models.length) throw new Error("No Claude models have complete, verified metadata");
       } catch (error) {
         if (context.signal.aborted) throw error;

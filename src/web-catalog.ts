@@ -9,14 +9,18 @@ const PRICING = `${ROOT}/about-claude/pricing.md`;
 const EFFORT = `${ROOT}/build-with-claude/effort.md`;
 const MID_CONVERSATION = `${ROOT}/build-with-claude/mid-conversation-system-messages.md`;
 const LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+/** Levels that only some of the models with an effort setting accept. */
+const OPTIONAL_LEVELS: readonly string[] = ["xhigh", "max"];
 
 type ChatModel = Model<Api>;
 export interface CatalogResult {
   models: ChatModel[];
   /** Models left out because their metadata is incomplete. */
   warnings: string[];
-  /** Optional capabilities left off because their source could not confirm them. */
-  withheld: string[];
+  /** Why the mid-conversation page confirmed no tool changes, or null when it did. */
+  toolChangesWithheld: string | null;
+  /** The optional thinking levels that are off because no source confirmed them, or null. */
+  levelsWithheld: string | null;
   /** The mid-conversation page could not be loaded, so it neither confirmed nor withdrew tool changes. */
   toolChangesUnread: boolean;
 }
@@ -110,8 +114,20 @@ function pricingFor(name: string, pricing: string[][]): ChatModel["cost"] {
   return { ...base, ...(tiers.length ? { tiers } : {}) };
 }
 
+/**
+ * The models the effort page names for an optional level, or null when it does
+ * not name them one by one. Wording such as "most models" says nothing about a
+ * single model, so it must not read as "not supported".
+ */
+function modelsNamedFor(level: string, effort: string[][]): string[] | null {
+  const listed = effort.find(cells => cells[0] === level)?.[1]?.match(/Available on (.*?)(?:\.\s|\.$)/)?.[1];
+  const names = listed?.split(/,\s*(?:and )?| and /) ?? [];
+  return names.length && names.every(name => /^Claude [A-Z][a-z]+(?: \d+(?:\.\d+)?)?(?: Preview)?$/.test(name)) ? names : null;
+}
+
 function thinkingMap(name: string, thinking: string, defaultEffort: string | undefined,
-  live: DiscoveredModel | undefined, effort: string[][]): NonNullable<ChatModel["thinkingLevelMap"]> {
+  live: DiscoveredModel | undefined, effort: string[][],
+  unconfirmed: (level: string) => void): NonNullable<ChatModel["thinkingLevelMap"]> {
   let supported: string[];
   if (live?.supportsEffort === true && live.supportedEffortLevels?.length) {
     supported = live.supportedEffortLevels;
@@ -120,13 +136,12 @@ function thinkingMap(name: string, thinking: string, defaultEffort: string | und
   } else {
     if (!LEVELS.some(level => level === defaultEffort)) throw new Error("missing supported thinking levels");
     supported = LEVELS.filter(level => {
-      const row = effort.find(cells => cells[0] === level);
-      if (!row) throw new Error(`missing ${level} effort metadata`);
-      if (level === "max" || level === "xhigh") {
-        const listed = row[1]?.match(/Available on (.*?)(?:\.\s|\.$)/)?.[1];
-        if (!listed) throw new Error(`missing ${level} model support list`);
-        return listed.split(/,\s*(?:and )?| and /).includes(name);
+      if (OPTIONAL_LEVELS.includes(level)) {
+        const names = modelsNamedFor(level, effort);
+        if (!names) unconfirmed(level);
+        return names?.includes(name) ?? false;
       }
+      if (!effort.some(cells => cells[0] === level)) throw new Error(`missing ${level} effort metadata`);
       return true;
     });
   }
@@ -164,7 +179,8 @@ function toolChangeModels(page: string): Set<string> {
 
 export async function loadWebCatalog(picker: DiscoveredModel[], signal: AbortSignal): Promise<CatalogResult> {
   const warnings: string[] = [];
-  const withheld: string[] = [];
+  const unconfirmed = { levels: new Set<string>(), ids: new Set<string>() };
+  let toolChangesWithheld: string | null = null;
   let toolChangesUnread = false;
   // Tool changes are optional: an unavailable, slow or changed page only
   // withholds them. Its own deadline leaves the refresh deadline to the rest.
@@ -176,7 +192,7 @@ export async function loadWebCatalog(picker: DiscoveredModel[], signal: AbortSig
       throw error;
     }).catch((error: unknown) => {
       signal.throwIfAborted();
-      withheld.push(`mid-conversation tool changes: ${error instanceof Error ? error.message : error}`);
+      toolChangesWithheld = error instanceof Error ? error.message : String(error);
       return new Set<string>();
     }),
   ]);
@@ -186,7 +202,7 @@ export async function loadWebCatalog(picker: DiscoveredModel[], signal: AbortSig
   const pricing = tables(prices).find(table => table[0]?.join("|") ===
     "Model|Base input tokens|5m cache writes|1h cache writes|Cache hits and refreshes|Output tokens");
   if (!pricing) throw new Error(`Missing model pricing table in ${PRICING}`);
-  const effort = tables(efforts).find(table => table.some(row => row[0] === "max") && table.some(row => row[0] === "low"));
+  const effort = tables(efforts).find(table => ["low", "medium", "high"].every(level => table.some(row => row[0] === level)));
   if (!effort) throw new Error(`Missing effort table in ${EFFORT}`);
   const links = new Map<string, { name: string; url: string }>();
   for (const match of overview.matchAll(/\[(Claude [^\]]+)\]\((https:\/\/platform\.claude\.com\/docs\/en\/models\/([a-z0-9-]+)\/overview)\)/g)) {
@@ -208,7 +224,7 @@ export async function loadWebCatalog(picker: DiscoveredModel[], signal: AbortSig
         const features = page.find(table => table.some(row => row[0] === "Input → output"));
         const value = (key: string): string | undefined => features?.find(row => row[0] === key)?.[1];
         const thinking = value("Thinking");
-        if (!thinking || !/^(Adaptive(?: \(always on\))?|Extended|Not supported)$/i.test(thinking)) throw new Error("missing thinking capability");
+        if (!thinking || !/^(Adaptive(?: \((?:always on|extended deprecated)\))?|Extended|Not supported)$/i.test(thinking)) throw new Error("missing thinking capability");
         const inputs = value("Input → output");
         if (inputs !== "Text and images → text" && inputs !== "Text → text") throw new Error("missing input modalities");
         const live = picker.find(row => row.id === id);
@@ -216,7 +232,10 @@ export async function loadWebCatalog(picker: DiscoveredModel[], signal: AbortSig
           id, name: `${link.name} (subscription${live ? "" : "; not in CLI picker"})`,
           api: PROVIDER_ID, provider: PROVIDER_ID, baseUrl: "process://claude-native",
           reasoning: thinking !== "Not supported",
-          thinkingLevelMap: thinkingMap(link.name, thinking, value("Default effort"), live, effort),
+          thinkingLevelMap: thinkingMap(link.name, thinking, value("Default effort"), live, effort, level => {
+            unconfirmed.levels.add(level);
+            unconfirmed.ids.add(id);
+          }),
           input: inputs === "Text → text" ? ["text"] : ["text", "image"],
           contextWindow: tokenLimit(value("Context window"), "context window"),
           maxTokens: tokenLimit(value("Max output"), "output limit"),
@@ -237,7 +256,11 @@ export async function loadWebCatalog(picker: DiscoveredModel[], signal: AbortSig
   return {
     models: [...unique.values()].sort((a, b) => a.id.localeCompare(b.id)),
     warnings: warnings.sort(),
-    withheld,
+    toolChangesWithheld,
+    levelsWithheld: unconfirmed.ids.size
+      ? `${OPTIONAL_LEVELS.filter(level => unconfirmed.levels.has(level)).join(" and ")} thinking off for ` +
+        `${[...unconfirmed.ids].sort().join(", ")}: Claude Code's model list does not state the levels, and Anthropic's effort page does not name the models`
+      : null,
     toolChangesUnread,
   };
 }

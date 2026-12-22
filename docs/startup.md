@@ -10,7 +10,7 @@ Claude Native registers synchronously with an empty catalog. The extension facto
 - Live refresh loads discovery modules asynchronously. It uses a supervised child for the Claude Code picker and asynchronous requests for public Anthropic documentation.
 - The Claude Code picker fails after 10 seconds without output, and Anthropic's documentation after 12 seconds. While Claude Code refreshes its login, the picker waits for it, at most 35 seconds. A refresh ends after 60 seconds in any case and honors Pi’s abort signal. Documents have a 2 MiB limit. At most four model pages load concurrently.
 - Successful refresh persists verified metadata. Repeated refreshes reuse it for 15 minutes unless forced.
-- Missing metadata excludes the affected model with a warning. A refresh failure reports the error and deletes the snapshot. There is no pinned fallback.
+- Missing required metadata excludes the affected model with a warning. Mid-conversation tool changes, `xhigh` and `max` are optional: without a confirmation the model stays in the list, and a warning names what is off or was kept. A refresh failure reports the error and deletes the snapshot. There is no pinned fallback.
 
 On a fresh installation, start interactive Pi, open `/model`, and wait for Claude Native catalog refresh. Only then select a Claude Native model from the command line. `pi update --models` refreshes catalogs without loading extensions, so it does not initialize Claude Native (checked in Pi 1.3.0 and in the Pi 1.5.0 source). A saved snapshot supports later offline and non-interactive invocations.
 
