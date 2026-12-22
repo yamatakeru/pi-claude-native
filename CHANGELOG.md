@@ -8,8 +8,8 @@ Verified with Pi 1.11.0 and Claude Code 2.1.355.
 
 ### Fixed
 
-- Claude Opus 4.6 is in the model list again, with the thinking levels `low`, `medium`, `high` and `max`. A new wording on Anthropic's page had hidden it ([#131](https://github.com/yamatakeru/pi-claude-native/issues/131), [#151](https://github.com/yamatakeru/pi-claude-native/pull/151)).
-- When neither Claude Code nor Anthropic's page confirms `xhigh` and `max` for a model, a warning now says that they are off. Before, they disappeared without a word. The models in Claude Code's own list are not affected ([#131](https://github.com/yamatakeru/pi-claude-native/issues/131), [#151](https://github.com/yamatakeru/pi-claude-native/pull/151)).
+- Claude Opus 4.6 is in the model list again, with the thinking levels that Claude Code reports for it: `low`, `medium`, `high` and `max`. A new wording on Anthropic's page had hidden it ([#131](https://github.com/yamatakeru/pi-claude-native/issues/131), [#151](https://github.com/yamatakeru/pi-claude-native/pull/151)).
+- When neither Claude Code nor Anthropic's page confirms `xhigh` and `max` for a model, a warning now says that they are off. Before, they disappeared without a word. Models whose levels Claude Code reports are not affected ([#131](https://github.com/yamatakeru/pi-claude-native/issues/131), [#151](https://github.com/yamatakeru/pi-claude-native/pull/151)).
 
 ## [0.10.3] - 2026-12-22
 
