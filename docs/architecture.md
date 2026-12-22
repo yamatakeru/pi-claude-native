@@ -121,7 +121,7 @@ Anthropic replaces the refresh token when Claude Code uses it. A Claude Code tha
 
 - **The kill waits** until the lock is gone, for at most 35 seconds. Claude Code itself gives up after 30. The caller gets the cancellation or error at once. `SIGTERM` is no way out: Claude Code exits about 2 seconds after it, refresh or not.
 - **The relay and the request files stay** until the child is gone. Claude Code exits when it cannot read its request files, and it sends its request right after the refresh. The relay denies that request; a released port could belong to another program by then.
-- **The idle deadline starts again** when it ends during a refresh.
+- **The idle deadline starts again** when it ends during a refresh. In discovery it starts again when the refresh ends.
 - **Discovery closes stdin only after the refresh**, because Claude Code exits about 2 seconds after the end of its input.
 
 Another Claude Code that shares the config directory can hold the lock too. The child then lives a little longer than it needs to.

@@ -70,7 +70,7 @@ export interface ChildHandle {
   wait(): Promise<ExitInfo>;
   /** Reject pending reads, writes and waits, and end the tree. */
   cancel(): void;
-  /** Resolves when no login refresh is running, after at most its limit. */
+  /** Resolves when no login refresh is running, after at most its limit. The idle deadline then starts again. */
   loginSettled(): Promise<void>;
   /** True while a cancelled or failed child is left alive to finish a login refresh. */
   readonly finishingLogin: boolean;
@@ -131,6 +131,7 @@ export function spawnSupervised(options: {
   const poke = (): void => {
     lastActivity = Date.now();
   };
+  const idleLeft = (): number => options.timeoutMs - (Date.now() - lastActivity);
 
   /** Restart the idle deadline when it ends during a login refresh, within the refresh's limit. */
   const extendForLogin = (): boolean => {
@@ -179,7 +180,7 @@ export function spawnSupervised(options: {
   };
 
   const killTree = (): void => {
-    if (proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null) {
+    if (proc.pid !== undefined && proc.exitCode === null) {
       killProcessTree(proc.pid);
     }
   };
@@ -334,8 +335,7 @@ export function spawnSupervised(options: {
         if (stdoutClosed) {
           return null;
         }
-        const remaining = options.timeoutMs - (Date.now() - lastActivity);
-        if (remaining <= 0 && !extendForLogin()) {
+        if (idleLeft() <= 0 && !extendForLogin()) {
           terminate(timeoutError("no native output within the request timeout"));
           throw failed;
         }
@@ -351,8 +351,9 @@ export function spawnSupervised(options: {
             },
           };
           const onIdle = (): void => {
-            if (extendForLogin()) {
-              timer = setTimeout(onIdle, options.timeoutMs);
+            // The deadline can have moved since the timer was set.
+            if (idleLeft() > 0 || extendForLogin()) {
+              timer = setTimeout(onIdle, idleLeft());
               timer.unref();
               return;
             }
@@ -361,7 +362,7 @@ export function spawnSupervised(options: {
             terminate(timeoutError("no native output within the request timeout"));
             waiter.reject(failed!);
           };
-          let timer = setTimeout(onIdle, Math.max(remaining, 1));
+          let timer = setTimeout(onIdle, idleLeft());
           timer.unref();
           waiters.push(waiter);
         });
@@ -402,7 +403,10 @@ export function spawnSupervised(options: {
     },
 
     loginSettled(): Promise<void> {
-      return new Promise((resolve) => afterLogin(resolve));
+      return new Promise((resolve) => afterLogin(() => {
+        poke();
+        resolve();
+      }));
     },
 
     cancel(): void {

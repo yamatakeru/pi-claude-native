@@ -45,7 +45,7 @@ if (process.env.REFRESH_MS !== "never") setTimeout(async () => {
     .then((response) => log("relay " + response.status), () => log("relay gone"));
   await asked;
   fs.rmSync(lock, { recursive: true });
-  console.log("after the refresh");
+  setTimeout(() => console.log("after the refresh"), Number(process.env.ANSWER_MS ?? 0));
   if (process.env.THEN_EXIT) process.exit(0);
 }, Number(process.env.REFRESH_MS));
 setInterval(() => {}, 1000);
@@ -155,8 +155,8 @@ test("a cancelled child that exits by itself after the refresh is cleaned up too
   assert.equal(turn.alive(), false);
 });
 
-function supervised(lab: ReturnType<typeof setup>, refreshMs: string, options: { timeoutMs?: number; loginRefreshLimitMs?: number } = {}) {
-  return spawnSupervised({ command: lab.command, args: [], env: lab.env({ REFRESH_MS: refreshMs }), cwd: lab.root, timeoutMs: 5_000, ...options });
+function supervised(lab: ReturnType<typeof setup>, refreshMs: string, options: { timeoutMs?: number; loginRefreshLimitMs?: number } = {}, answerMs = 0) {
+  return spawnSupervised({ command: lab.command, args: [], env: lab.env({ REFRESH_MS: refreshMs, ANSWER_MS: String(answerMs) }), cwd: lab.root, timeoutMs: 5_000, ...options });
 }
 
 test("a refresh that never ends puts the kill off up to the limit, however often the call is cancelled", async (t) => {
@@ -209,6 +209,36 @@ test("the idle deadline starts again after a refresh, and a refresh that never e
   await until("the refresh runs", () => existsSync(stuck.lock));
   await assert.rejects(never.nextLine(), /no native output within the request timeout/);
   await never.closed;
+});
+
+test("the idle deadline counts from the end of a refresh that the caller waited for", async (t) => {
+  const lab = setup(t);
+  // The refresh ends inside the first deadline, the answer comes after it.
+  const child = supervised(lab, "500", { timeoutMs: 1_000 }, 800);
+  await until("the refresh runs", () => existsSync(lab.lock));
+  const line = child.nextLine();
+  await child.loginSettled();
+  assert.equal(await line, "after the refresh");
+  child.cancel();
+  await child.closed;
+});
+
+test("cancelling ends the descendants of a child that a signal ended", { skip: process.platform === "win32" }, async (t) => {
+  const lab = setup(t);
+  // The descendant keeps stdout open, so the child does not count as closed.
+  const child = spawnSupervised({
+    command: process.execPath,
+    args: ["-e", `require("node:child_process").spawn(process.execPath, ["-e", "console.log('up'); setTimeout(() => {}, 4000)"], { stdio: "inherit" });
+      setTimeout(() => process.kill(process.pid, "SIGTERM"), 300);`],
+    env: lab.env({}), cwd: lab.root, timeoutMs: 5_000,
+  });
+  assert.equal(await child.nextLine(), "up");
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(child.exitInfo, null);
+  const cancelled = Date.now();
+  child.cancel();
+  await child.closed;
+  assert.ok(Date.now() - cancelled < 1_000);
 });
 
 const pickerCwd = (lab: ReturnType<typeof setup>) => /^cwd (.+)$/m.exec(lab.log())![1]!;
