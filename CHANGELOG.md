@@ -2,6 +2,16 @@
 
 Pi shows the entries newer than the last version it saw on the first fresh launch after an update. The [release notes](https://github.com/yamatakeru/pi-claude-native/releases) start from the same text and add details and how to pin a release.
 
+## [0.10.3] - 2026-12-22
+
+Verified with Pi 1.11.0 and Claude Code 2.1.355.
+
+### Fixed
+
+- Cancelling a turn no longer risks your Claude login. If Claude Code was refreshing the login at that moment, it was stopped before it had saved the new one, and you had to log in again. It now finishes first, in the background, for at most 35 seconds. The cancelled turn still ends at once ([#143](https://github.com/yamatakeru/pi-claude-native/issues/143), [#149](https://github.com/yamatakeru/pi-claude-native/pull/149)).
+- Loading the model list no longer risks the login either when Anthropic takes several seconds to refresh it. The list also waits for the refresh now, instead of coming up empty ([#143](https://github.com/yamatakeru/pi-claude-native/issues/143), [#149](https://github.com/yamatakeru/pi-claude-native/pull/149)).
+- A reply that fills the context window keeps its text and ends as truncated, instead of failing with `Unhandled stop reason`. A tool call that was cut off there is never run. With auto-compaction on, Pi compacts the conversation and tries once more ([#132](https://github.com/yamatakeru/pi-claude-native/issues/132), [#149](https://github.com/yamatakeru/pi-claude-native/pull/149)).
+
 ## [0.10.2] - 2026-12-22
 
 Verified with Pi 1.10.0 and Claude Code 2.1.354. Start new conversations after this update, or run `/compact` in the ones you want to continue. Conversations from earlier versions are not kept compatible: they can miss the prompt cache once and lose Claude's earlier thinking.
