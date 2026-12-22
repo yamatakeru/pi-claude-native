@@ -223,6 +223,23 @@ test("the idle deadline counts from the end of a refresh that the caller waited 
   await child.closed;
 });
 
+test("the idle deadline never ends a call while the caller waits for a refresh", async (t) => {
+  const lab = setup(t);
+  mkdirSync(lab.lock);
+  // Deadlines come far more often than the lock is looked at, so some fall
+  // between the end of the refresh and its discovery.
+  const child = spawnSupervised({
+    command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"], env: lab.env({}), cwd: lab.root, timeoutMs: 20,
+  });
+  let settled = false;
+  const waited = child.loginSettled().then(() => { settled = true; });
+  const ended = assert.rejects(child.nextLine(), /no native output/).then(() => settled);
+  setTimeout(() => rmSync(lab.lock, { recursive: true }), 250);
+  assert.equal(await ended, true);
+  await waited;
+  await child.closed;
+});
+
 test("cancelling ends the descendants of a child that a signal ended", { skip: process.platform === "win32" }, async (t) => {
   const lab = setup(t);
   // The descendant keeps stdout open, so the child does not count as closed.

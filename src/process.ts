@@ -70,7 +70,7 @@ export interface ChildHandle {
   wait(): Promise<ExitInfo>;
   /** Reject pending reads, writes and waits, and end the tree. */
   cancel(): void;
-  /** Resolves when no login refresh is running, after at most its limit. The idle deadline then starts again. */
+  /** Resolves when no login refresh is running, after at most its limit. The idle deadline rests meanwhile. */
   loginSettled(): Promise<void>;
   /** True while a cancelled or failed child is left alive to finish a login refresh. */
   readonly finishingLogin: boolean;
@@ -119,6 +119,7 @@ export function spawnSupervised(options: {
   let finishingLogin = false;
   let ending = false;
   let refreshSeenAt: number | null = null;
+  let loginWaits = 0;
   const exitWaiters = new Set<{ resolve: (info: ExitInfo) => void; reject: (error: Error) => void }>();
   const pendingWrites = new Set<(error: Error) => void>();
   const lock = loginRefreshLock(options.env, options.cwd);
@@ -133,8 +134,16 @@ export function spawnSupervised(options: {
   };
   const idleLeft = (): number => options.timeoutMs - (Date.now() - lastActivity);
 
-  /** Restart the idle deadline when it ends during a login refresh, within the refresh's limit. */
+  /**
+   * Restart the idle deadline when it ends during a login refresh, within the
+   * refresh's limit. It never ends while `loginSettled` waits, which has the
+   * same limit: the lock is only polled, so it can be gone before that notices.
+   */
   const extendForLogin = (): boolean => {
+    if (loginWaits > 0) {
+      poke();
+      return true;
+    }
     if (!isLoginRefreshing(lock)) return false;
     refreshSeenAt ??= performance.now();
     if (performance.now() - refreshSeenAt >= refreshLimitMs) return false;
@@ -403,7 +412,9 @@ export function spawnSupervised(options: {
     },
 
     loginSettled(): Promise<void> {
+      loginWaits += 1;
       return new Promise((resolve) => afterLogin(() => {
+        loginWaits -= 1;
         poke();
         resolve();
       }));
