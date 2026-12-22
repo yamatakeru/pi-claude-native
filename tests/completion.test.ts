@@ -273,6 +273,7 @@ test("maps stop reasons", async (t) => {
     ["stop_sequence", "stop", undefined],
     ["pause_turn", "stop", undefined],
     ["max_tokens", "length", undefined],
+    ["model_context_window_exceeded", "length", undefined],
   ];
   for (const [stop, stopReason] of cases) {
     const done = doneMessage(await events(t, { stdout: streamed(reply("ok", stop)) }));

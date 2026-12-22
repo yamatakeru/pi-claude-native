@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Tool, TranscriptContext } from "@earendil-works/pi-ai/compat";
+import { isContextOverflow, type Tool, type TranscriptContext } from "@earendil-works/pi-ai/compat";
 import { SseCapture, parseStreamedToolInput } from "../src/admission.ts";
 import {
   type NativeResponse,
@@ -33,6 +33,15 @@ function sse(text: string | null, stopReason = "max_tokens"): string {
 test("the capture drops a tool call cut off at max_tokens", () => {
   const capture = new SseCapture();
   capture.feed(Buffer.from(sse("Writing it now.")));
+  assert.equal(capture.complete, true);
+  assert.deepEqual(capture.unparsed, ["mcp__pi__write"]);
+  assert.deepEqual(capture.message?.content, [{ type: "text", text: "Writing it now." }]);
+});
+
+// #132: the context window can end a reply in the same place.
+test("the capture drops a tool call cut off by a full context window", () => {
+  const capture = new SseCapture();
+  capture.feed(Buffer.from(sse("Writing it now.", "model_context_window_exceeded")));
   assert.equal(capture.complete, true);
   assert.deepEqual(capture.unparsed, ["mcp__pi__write"]);
   assert.deepEqual(capture.message?.content, [{ type: "text", text: "Writing it now." }]);
@@ -100,7 +109,7 @@ const write: Tool = {
   parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } } },
 };
 
-async function run(t: test.TestContext, text: string | null) {
+async function run(t: test.TestContext, text: string | null, stopReason = "max_tokens") {
   const context = {
     messages: [
       { role: "system", content: "base", toolsAdded: [write], timestamp: 0 },
@@ -112,11 +121,11 @@ async function run(t: test.TestContext, text: string | null) {
   const { events } = await runNative(t, {
     context,
     model: nativeModel({ id: "claude-haiku-5-5", maxTokens: 64 }),
-    upstream: { body: sse(text) },
+    upstream: { body: sse(text, stopReason) },
     stdout: [
       {
         type: "assistant",
-        message: { id: "msg_cut", role: "assistant", model: "claude-haiku-5-5", content, stop_reason: "max_tokens", usage },
+        message: { id: "msg_cut", role: "assistant", model: "claude-haiku-5-5", content, stop_reason: stopReason, usage },
       },
       resultLine("error_max_turns", { num_turns: 2, usage }),
     ],
@@ -134,6 +143,22 @@ test("a tool call cut off at max_tokens ends the turn as length with the text be
     ["Writing it now."],
   );
   assert.equal(events.some((event) => event.type === "toolcall_start"), false);
+});
+
+test("a tool call cut off by a full context window is never run", async (t) => {
+  const events = await run(t, "Writing it now.", "model_context_window_exceeded");
+  const done = doneMessage(events);
+  assert.equal(done.stopReason, "length");
+  assert.deepEqual(done.content.map((block) => block.type), ["text"]);
+  assert.equal(events.some((event) => event.type === "toolcall_start"), false);
+
+  const failure = errorMessage(await run(t, null, "model_context_window_exceeded"));
+  assert.match(
+    failure.errorMessage ?? "",
+    /filled its context window .* while writing the arguments of mcp__pi__write, so the call was not run/,
+  );
+  // Pi compacts and retries an overflow it recognizes in the error.
+  assert.equal(isContextOverflow(failure), true);
 });
 
 test("a cut-off tool call with no text before it fails with the cause", async (t) => {

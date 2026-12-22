@@ -4,8 +4,10 @@
  *
  * Claude Code serves the account's own picker (older models it still runs,
  * models gated per account) only first-party, so the handshake talks to
- * Anthropic directly. It writes only `initialize` and closes stdin, so there
- * is no user turn; a model-turn line on stdout fails discovery. When the
+ * Anthropic directly. It writes only `initialize` and then closes stdin, so
+ * there is no user turn; a model-turn line on stdout fails discovery. Stdin
+ * stays open while Claude Code refreshes the login, because it exits about two
+ * seconds after the end of its input even in the middle of a refresh. When the
  * environment points Claude Code at another backend, the served picker is out
  * of reach anyway: the child keeps nonessential traffic off, and a loopback
  * guard that refuses every request stands in for the backend.
@@ -28,6 +30,8 @@ export interface DiscoveredModel {
   supportsEffort?: boolean;
   supportedEffortLevels?: string[];
 }
+
+const CHILD_TIMEOUT_MS = 10_000;
 
 /** Stdout records of a model turn, which a handshake without a user turn never prints. */
 const MODEL_TURN_RECORDS = new Set(["assistant", "stream_event", "result"]);
@@ -74,13 +78,12 @@ export async function discoverModels(
         "--mcp-config", '{"mcpServers":{}}', "--disable-slash-commands", "--no-session-persistence"],
       env: childEnv,
       cwd,
-      timeoutMs: 10_000,
+      timeoutMs: CHILD_TIMEOUT_MS,
       signal,
     });
     await child.writeLine(JSON.stringify({
       type: "control_request", request_id: "pi-picker", request: { subtype: "initialize" },
     }));
-    child.closeStdin();
     let models: unknown;
     let bytes = 0;
     for (;;) {
@@ -98,6 +101,8 @@ export async function discoverModels(
       if (type !== "control_response") continue;
       const response = row["response"];
       if (!isRecord(response) || response["request_id"] !== "pi-picker") continue;
+      const started = child;
+      void started.loginSettled().then(() => started.closeStdin());
       if (response["subtype"] === "error") throw new Error("Claude picker initialization failed; check claude auth status");
       const inner = response["response"];
       if (isRecord(inner)) models = inner["models"];
@@ -126,8 +131,12 @@ export async function discoverModels(
     throw error;
   } finally {
     const errors: unknown[] = [];
+    child?.cancel();
+    // Everything below waits for the child, and only a login refresh keeps it
+    // alive for long. The caller has its error and does not wait for that.
+    const finishingLogin = child?.finishingLogin === true;
     const cleanup = [
-      async () => { if (child) { child.cancel(); await child.wait(); } },
+      async () => { if (child) await (finishingLogin ? child.closed : closedInTime(child)); },
       async () => {
         if (!guard) return;
         guard.closeAllConnections();
@@ -137,13 +146,30 @@ export async function discoverModels(
       },
       async () => { if (cwd) await rm(cwd, { recursive: true, force: true }); },
     ];
-    for (const action of cleanup) {
-      try { await action(); } catch (error) { errors.push(error); }
-    }
+    const release = async (): Promise<void> => {
+      for (const action of cleanup) {
+        try { await action(); } catch (error) { errors.push(error); }
+      }
+    };
+    if (finishingLogin) void release();
+    else await release();
     if (errors.length > 0) {
       if (primaryError !== undefined && !errors.includes(primaryError)) errors.unshift(primaryError);
       throw new AggregateError(errors, "Claude discovery cleanup failed");
     }
+  }
+}
+
+/** The child's end after a kill, which takes a moment. */
+async function closedInTime(child: ChildHandle): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Claude did not close after discovery")), CHILD_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([child.closed, late]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
