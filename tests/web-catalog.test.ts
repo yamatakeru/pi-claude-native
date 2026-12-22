@@ -166,8 +166,7 @@ test("a stalled mid-conversation page times out on its own and keeps the catalog
 
 /** Answers the discovery handshake with an empty picker. */
 const FAKE_CLAUDE = `#!/usr/bin/env node
-process.stdin.resume();
-process.stdin.on("end", () => console.log(JSON.stringify({ type: "control_response",
+process.stdin.once("data", () => console.log(JSON.stringify({ type: "control_response",
   response: { subtype: "success", request_id: "pi-picker", response: { models: [
     { value: "haiku", resolvedModel: "claude-haiku-5-5", displayName: "Haiku 5.5", description: "" }] } } })));
 `;

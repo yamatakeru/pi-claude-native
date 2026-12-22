@@ -16,6 +16,7 @@ Run it on Node 22. The suite uses `node:test` and needs no subscription credenti
 - The signed-thinking carrier restores only while the visible projection matches.
 - Backend overrides are rejected and API credentials are left out of the Claude Code environment without the test bypass.
 - The usage-credit guard stops an overage turn, permits it with `PI_CLAUDE_NATIVE_ALLOW_USAGE_CREDITS=1`, and marks the error non-retryable.
+- A login refresh is never cut short: the kill, the relay, the request files and the end of discovery's input wait for it, within a limit, while the caller gets its result at once.
 - Discovery reads the served picker first-party with Claude Code's feature flags on, keeps a user's opt-out and the loopback guard behind another backend, and fails on a model-turn record.
 - A thinking-level change states each replayed turn's effort where Claude Code places it in its own sessions, keeps the previous request as the prefix of the next, and forwards any other request shape as built.
 - The tool-change plan emits by-value additions (including redefinitions), removals, and assistant-boundary injections only when model metadata supports them.
@@ -38,6 +39,7 @@ Each scenario prints `PASS` or `FAIL`; the command exits with 1 when any fails. 
 - `control-char`: a complete tool call whose argument string holds a raw tab reaches Pi with the tab ([#116](https://github.com/yamatakeru/pi-claude-native/issues/116)).
 - `append-only-<model>`: one conversation, twelve requests, with signed thinking in every reply. Each request must start with the whole previous one: `system`, `tools` and all messages, cache markers aside. It covers tool results, new user turns, a change of Claude Code's own date (through the child's `TZ`), an effort change, and an instruction update with an added tool ([#127](https://github.com/yamatakeru/pi-claude-native/issues/127), [#69](https://github.com/yamatakeru/pi-claude-native/issues/69)). Replayed thinking must equal the replies' blocks, in order, every request must carry a message cache breakpoint, and the update must be in the request. The first user message of a later day must state it once ([#138](https://github.com/yamatakeru/pi-claude-native/issues/138)). That covers two such days on one prefix, one of them in the same message as a tool result. The ninth request follows a compaction inside a tool loop: it starts a new prefix without the earlier thinking, and the three after it must keep what was written since ([#140](https://github.com/yamatakeru/pi-claude-native/issues/140)). On Sonnet 5, which has no prefix check, the earlier thinking must stay. It runs on the models with preserved thinking and on Sonnet 5. The tool-change capability is set by the scenario, not read from the catalog: on for every model except Sonnet 5, which Anthropic does not list. There the update must change `system` and `tools` once, and nothing else. `tests/web-catalog.test.ts` covers how the capability gets from Anthropic's page to a call.
 - `uncached-summary`: a request with `cacheRetention: "none"` carries no cache marker, and the same request with `short` does ([#142](https://github.com/yamatakeru/pi-claude-native/issues/142)).
+- `context-window`: a reply that stops at `model_context_window_exceeded` ends as `length` with its text, and a tool call cut off there fails with the cause and is never published ([#132](https://github.com/yamatakeru/pi-claude-native/issues/132)).
 - `tool-name-slip`: a call named `mcp__read` reaches Pi as `read`, and the next request replays it as `mcp__pi__read` ([#118](https://github.com/yamatakeru/pi-claude-native/issues/118)).
 
 Run them when a Claude Code update is recorded under [Verified environments](#verified-environments), before a release, and in pull requests that change user frames or the upstream request.
@@ -52,15 +54,16 @@ Use `--pi /absolute/path/to/pi` or `PI_VERIFY_PI` to select another installed ex
 
 ## Verified environments
 
-The current maintainer installation is Pi 1.9.1 with Claude Code 2.1.346 on macOS arm64, confirmed with `pi --version` and `claude --version`. On these versions, these checks passed:
+The current maintainer installation is Pi 1.11.0 with Claude Code 2.1.355 on macOS arm64, confirmed with `pi --version` and `claude --version`. On 2026-12-22, these checks passed on these versions:
 
 - Offline startup (`npm run verify`): no stderr and no observed Claude child starts.
-- Fresh model request (`fresh --paid`): a successful response with the user's full extension set. The system prompt carried Pi 1.9's `codemode` and `model` sections, and the request carried the client label in `metadata` too (see [Client label in request metadata](transport-measurements.md#client-label-in-request-metadata)).
-- Real-CLI loopback checks (`npm run verify:loopback`): every scenario. They also passed on 2.1.300, the floor of the qualified range. The `append-only-*` scenarios came later; on 2026-12-22 every scenario, including them, passed on 2.1.354 and 2.1.300.
-- Replayed thinking, as a temporary loopback check on Opus 5.5 and Haiku 5.5: signed thinking restored from the carrier was sent in the next request. Whether the API accepts it on this version was not checked.
-- `npm run check` and `npm test` with the development dependencies on Pi 1.9.1.
+- Fresh model request (`fresh --paid`): a successful response with the user's full extension set.
+- Warm cache (`warm --paid`, no prior session): three successful requests, one upstream request each, stable Pi prompt and tool hashes, and cache reads of 0%, 64.52% and 65.07%. Each request read everything the earlier ones had written to the cache; the rest was a system prompt update that arrived during the run (see [Append-only requests](transport-measurements.md#append-only-requests)). On Pi 1.9.1 with Claude Code 2.1.345, without such an update, the reads were 0%, 97.86% and 98.96%.
+- Real-CLI loopback checks (`npm run verify:loopback`): every scenario. They also passed on 2.1.300, the floor of the qualified range.
+- `npm run check` and `npm test` with the development dependencies on Pi 1.11.0.
+- A login refresh during cancelled turns and discovery, as a temporary check in a Linux container on 2.1.355 and 2.1.300 (see [Ending Claude Code during a login refresh](transport-measurements.md#ending-claude-code-during-a-login-refresh-143)).
 
-Warm cache (`warm --paid`, no prior session) last ran on Pi 1.10.0 with Claude Code 2.1.354: three successful requests, one upstream request each, stable Pi prompt and tool hashes, and cache reads of 0%, 64.46% and 65.25%. Each request read everything the earlier ones had written; the rest was a system prompt update that arrived during the run (see [Append-only requests](transport-measurements.md#append-only-requests)). On Pi 1.9.1 with Claude Code 2.1.345, without such an update, the reads were 0%, 97.86% and 98.96%.
+On Pi 1.9.1 with Claude Code 2.1.346, a fresh request carried Pi 1.9's `codemode` and `model` system prompt sections, and the client label in `metadata` too (see [Client label in request metadata](transport-measurements.md#client-label-in-request-metadata)).
 
 Claude Code 2.1.263, 2.1.281, 2.1.290, 2.1.296 and 2.1.299 accept `text_not_typed` but ignore it: with the marker set, `@path` was still read and `/cost` still answered locally. That is why the floor is 2.1.300.
 

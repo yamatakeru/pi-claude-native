@@ -30,7 +30,7 @@ import {
 } from "./errors.js";
 import type { NativeOutput } from "./native-output.js";
 import { activeToolName, toolPrefixedName } from "./request.js";
-import { deepClone, isRecord, toNumber } from "./types.js";
+import { CONTEXT_WINDOW_STOP, deepClone, isCutOff, isRecord, toNumber } from "./types.js";
 import type {
   NativeAssistantMessage,
   NativeContentBlock,
@@ -177,8 +177,8 @@ export function gateResponse(options: {
   }
   // Claude Code answers a tool call locally, which needs a second turn, so
   // `--max-turns 1` ends a tool-use turn with error_max_turns and exit code 1.
-  // A call cut off at max_tokens is dropped from the capture but still
-  // answered by Claude Code.
+  // A call that was cut off is dropped from the capture but still answered by
+  // Claude Code.
   const calls = blocksOf(authoritative, "tool_use");
   const boundary =
     (calls.length > 0 || relay.capture.unparsed.length > 0) &&
@@ -204,7 +204,7 @@ interface Publication {
   gated: GatedResponse;
   /** Bare names of the active tools. */
   toolNames: string[];
-  /** Tools whose calls the capture dropped because they were cut off at max_tokens. */
+  /** Tools whose calls the capture dropped because they were cut off. */
   cutCalls: string[];
   env: NodeJS.ProcessEnv;
   /** Pi's per-call output limit, when it set one. */
@@ -368,14 +368,25 @@ function settleStop(options: Publication, toolCallCount: number): PublishedStop 
   if (mapped.errorMessage) {
     output.errorMessage = mapped.errorMessage;
   }
-  // A turn can spend its entire output budget on thinking and return no text
-  // and no tool call. Pi would publish an empty message and a generic
-  // truncation notice that names no cause, so fail with the cause instead.
-  // A one-token limit, as in Pi's cache warming, asks for no answer.
+  // A turn can spend its entire output budget, or the rest of the context
+  // window, on thinking and return no text and no tool call. Pi would publish
+  // an empty message and a generic truncation notice that names no cause, so
+  // fail with the cause instead. A one-token limit, as in Pi's cache warming,
+  // asks for no answer.
   const answered = output.content.some(
     (block) => (block.type === "text" && block.text.trim() !== "") || block.type === "toolCall",
   );
-  const failsUnanswered = stop === "max_tokens" && !answered && maxTokens !== 1;
+  const failsUnanswered = isCutOff(stop) && !answered && maxTokens !== 1;
+  if (failsUnanswered && stop === CONTEXT_WINDOW_STOP) {
+    // Pi compacts and retries once when it finds the stop reason in an error.
+    throw nativeError(
+      `${model.id} filled its context window (${CONTEXT_WINDOW_STOP}) ` +
+        (cutCalls.length > 0
+          ? `while writing the arguments of ${cutCalls.join(", ")}, so the call was not run. `
+          : "before it wrote an answer. ") +
+        "Compact the conversation, then retry.",
+    );
+  }
   if (failsUnanswered && cutCalls.length > 0) {
     throw nativeError(
       `${model.id} ran out of output tokens while writing the arguments of ${cutCalls.join(", ")}, ` +
@@ -411,6 +422,7 @@ function mapStopReason(stop: string, detail?: string): {
     case "end_turn":
       return { stopReason: "stop" };
     case "max_tokens":
+    case CONTEXT_WINDOW_STOP:
       return { stopReason: "length" };
     case "tool_use":
       return { stopReason: "toolUse" };

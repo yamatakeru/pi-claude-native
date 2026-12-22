@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai/compat";
+import { isContextOverflow, isRecoverableLength, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai/compat";
 import {
   type NativeResponse,
   assistantLines,
@@ -33,24 +33,24 @@ const context = {
 } as unknown as TranscriptContext;
 
 /** A turn cut off at max_tokens after empty thinking, with or without partial text. */
-function truncated(withText: boolean): unknown[] {
+function truncated(withText: boolean, stopReason: string): unknown[] {
   const response: NativeResponse = {
     blocks: [
       { type: "thinking", thinking: "", signature: "sig" },
       ...(withText ? [{ type: "text" as const, text: "partial answer" }] : []),
     ],
-    stopReason: "max_tokens",
+    stopReason,
     usage,
   };
   return [...streamEventLines(response), ...assistantLines(response), resultLine("success", { usage })];
 }
 
-function run(t: test.TestContext, withText: boolean, options: Partial<SimpleStreamOptions> = {}) {
+function run(t: test.TestContext, withText: boolean, options: Partial<SimpleStreamOptions> = {}, stopReason = "max_tokens") {
   return runNative(t, {
     context,
     model: nativeModel({ id: "claude-haiku-5-5", contextWindow: 1_000_000, maxTokens: 128_000 }),
     options,
-    stdout: truncated(withText),
+    stdout: truncated(withText, stopReason),
   });
 }
 
@@ -71,6 +71,22 @@ test("a truncated thinking-only turn fails with the cause instead of an empty me
     done.content.some((block) => block.type === "text" && block.text === "partial answer"),
     true,
   );
+});
+
+// #132: Opus 5.6 and Sonnet 5.6 stop this way when the output does not fit.
+test("a reply that fills the context window keeps its text, or names the cause", async (t) => {
+  const stop = "model_context_window_exceeded";
+  const done = doneMessage((await run(t, true, {}, stop)).events);
+  assert.equal(done.stopReason, "length");
+  assert.equal(done.rawStopReason, stop);
+  assert.ok(done.content.some((block) => block.type === "text" && block.text === "partial answer"));
+  // Below the model's output limit, so Pi compacts and retries it once.
+  assert.equal(isRecoverableLength(done, 128_000), true);
+
+  const failure = errorMessage((await run(t, false, {}, stop)).events);
+  assert.match(failure.errorMessage ?? "", /claude-haiku-5-5 filled its context window .* before it wrote an answer\. Compact the conversation, then retry\.$/);
+  assert.equal(isContextOverflow(failure), true);
+  assert.equal(doneMessage((await run(t, false, { maxTokens: 1 }, stop)).events).stopReason, "length");
 });
 
 test("a one-token limit, as in Pi's cache warming, ends thinking-only with length", async (t) => {

@@ -197,19 +197,24 @@ async function executeCall(
 
   const cleanup = (): void => {
     if (abortRelay) options.signal?.removeEventListener("abort", abortRelay);
-    if (child) {
-      child.cancel();
-    }
-    if (relay) {
-      void relay.close().catch(() => undefined);
-    }
-    if (requestDir) {
-      try {
-        rmSync(requestDir, { recursive: true, force: true });
-      } catch {
-        // Cleanup must not mask the request outcome.
+    child?.cancel();
+    // From here on the relay denies every request.
+    relay?.abort();
+    const release = (): void => {
+      void relay?.close().catch(() => undefined);
+      if (requestDir) {
+        try {
+          rmSync(requestDir, { recursive: true, force: true });
+        } catch {
+          // Cleanup must not mask the request outcome.
+        }
       }
-    }
+    };
+    // A child that finishes a login refresh still needs both: it exits, and
+    // loses the login, when it cannot read its request files, and it sends its
+    // request to the relay's port right after the refresh.
+    if (child?.finishingLogin) void child.closed.then(release);
+    else release();
   };
   if (options.signal?.aborted) {
     fail(cancelledError());

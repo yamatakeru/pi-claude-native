@@ -397,6 +397,23 @@ async function uncachedSummary(): Promise<void> {
  * A call whose name dropped the server segment (`mcp__read`) reaches Pi as
  * `read`, and the next request replays it under the declared name (#118).
  */
+/**
+ * A reply that fills the context window ends as `length` with its text, or
+ * fails with the cause, and its cut-off tool call is never published (#132).
+ */
+async function contextWindow(): Promise<void> {
+  const cutCall = readAnswer('{"path":"/a');
+  const reply = (upstream: Upstream) => ({ ...upstream, body: upstream.body.replace(/"stop_reason":"\w+"/, '"stop_reason":"model_context_window_exceeded"') });
+  const text = await run([user("go")], { reply: reply(textAnswer) });
+  const message = text.final?.["message"] as { stopReason?: string; content?: Json[] } | undefined;
+  if (message?.stopReason !== "length" || message.content?.[0]?.["text"] !== "ok") fail(`a cut-off text ended as ${JSON.stringify(text.final)}`);
+  const call = await run([user("go")], { reply: reply(cutCall) });
+  const error = call.final?.["error"] as { errorMessage?: string; content?: Json[] } | undefined;
+  if (!/model_context_window_exceeded.*so the call was not run/.test(error?.errorMessage ?? "") || error?.content?.length !== 0) {
+    fail(`a cut-off call ended as ${JSON.stringify(call.final)}`);
+  }
+}
+
 async function toolNameSlip(): Promise<void> {
   const ask = user("read x");
   const first = await run([ask], { reply: readAnswer('{"path":"x"}', "mcp__read") });
@@ -440,6 +457,7 @@ const scenarios: Record<string, () => Promise<void>> = {
   ...Object.fromEntries(["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-sonnet-5"]
     .map((id) => [`append-only-${id.slice("claude-".length)}`, () => appendOnly(id, id !== "claude-sonnet-5")])),
   "uncached-summary": uncachedSummary,
+  "context-window": contextWindow,
   "tool-name-slip": toolNameSlip,
 };
 

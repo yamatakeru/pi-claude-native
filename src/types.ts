@@ -116,6 +116,16 @@ export type NativeStdoutLine =
   | NativeResultLine
   | { type: string; [key: string]: unknown };
 
+/**
+ * Whether the reply was cut off: by its output limit, or because the context
+ * window was full. Its last tool call can then end inside its arguments.
+ */
+export function isCutOff(stopReason: unknown): boolean {
+  return stopReason === "max_tokens" || stopReason === CONTEXT_WINDOW_STOP;
+}
+
+export const CONTEXT_WINDOW_STOP = "model_context_window_exceeded";
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -11,8 +11,8 @@ const fs = require("node:fs");
 const keys = ["ANTHROPIC_BASE_URL", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY",
   "DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_USE_BEDROCK"];
 fs.writeFileSync(process.env.FAKE_SEEN, JSON.stringify(Object.fromEntries(keys.map((key) => [key, process.env[key] ?? null]))));
-process.stdin.resume();
-process.stdin.on("end", () => {
+// Claude Code answers while its input is still open, and exits when it ends.
+process.stdin.once("data", () => {
   for (const line of JSON.parse(process.env.FAKE_LINES)) process.stdout.write(JSON.stringify(line) + "\\n");
 });
 `;

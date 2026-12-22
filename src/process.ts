@@ -6,6 +6,10 @@
  * on Windows; plain `kill()` would orphan the node child holding the real
  * request open). Stdout is consumed as newline-delimited JSON with an idle
  * deadline that resets on every received line.
+ *
+ * A child that is refreshing the login is killed only after the refresh, since
+ * killing it earlier can lose the login (login-refresh.ts). The caller learns
+ * of a cancellation or failure at once and never waits for that.
  */
 
 import { ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -15,11 +19,17 @@ import {
   cancelledError,
   timeoutError,
 } from "./errors.js";
+import {
+  LOGIN_REFRESH_LIMIT_MS,
+  LOGIN_REFRESH_POLL_MS,
+  isLoginRefreshing,
+  loginRefreshLock,
+} from "./login-refresh.js";
 
 const STDERR_CAP = 16 * 1024;
 
 /** Kill a process and every descendant. Idempotent. */
-export function killProcessTree(pid: number | undefined): void {
+function killProcessTree(pid: number | undefined): void {
   if (pid === undefined) {
     return;
   }
@@ -51,13 +61,21 @@ export interface ExitInfo {
 export interface ChildHandle {
   writeLine(line: string): Promise<void>;
   closeStdin(): void;
-  /** Next stdout line, or null on EOF. Throws on timeout or cancellation. */
+  /**
+   * Next stdout line, or null on EOF. Throws on timeout or cancellation. The
+   * timeout starts again when it ends during a login refresh.
+   */
   nextLine(): Promise<string | null>;
-  /** Observe child closure within timeoutMs, including after cancellation. */
+  /** The child's exit, within timeoutMs. Throws at once on failure or cancellation. */
   wait(): Promise<ExitInfo>;
-  killTree(): void;
-  /** Reject pending reads and kill the tree. */
+  /** Reject pending reads, writes and waits, and end the tree. */
   cancel(): void;
+  /** Resolves when no login refresh is running, after at most its limit. The idle deadline rests meanwhile. */
+  loginSettled(): Promise<void>;
+  /** True while a cancelled or failed child is left alive to finish a login refresh. */
+  readonly finishingLogin: boolean;
+  /** Resolves when the child is gone, however it ended. Never rejects. */
+  readonly closed: Promise<void>;
   readonly exitInfo: ExitInfo | null;
   stderrTail(maxChars?: number): string;
 }
@@ -69,6 +87,8 @@ export function spawnSupervised(options: {
   cwd: string;
   timeoutMs: number;
   signal?: AbortSignal | undefined;
+  /** How long a login refresh may put off the end of the child. */
+  loginRefreshLimitMs?: number;
 }): ChildHandle {
   if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) {
     throw new Error("timeoutMs must be positive finite milliseconds");
@@ -96,11 +116,39 @@ export function spawnSupervised(options: {
   let cancelled = false;
   let lastActivity = Date.now();
   let stderrBuf = "";
-  const exitWaiters = new Set<(info: ExitInfo) => void>();
+  let finishingLogin = false;
+  let ending = false;
+  let refreshSeenAt: number | null = null;
+  let loginWaits = 0;
+  const exitWaiters = new Set<{ resolve: (info: ExitInfo) => void; reject: (error: Error) => void }>();
   const pendingWrites = new Set<(error: Error) => void>();
+  const lock = loginRefreshLock(options.env, options.cwd);
+  const refreshLimitMs = options.loginRefreshLimitMs ?? LOGIN_REFRESH_LIMIT_MS;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
 
   const poke = (): void => {
     lastActivity = Date.now();
+  };
+  const idleLeft = (): number => options.timeoutMs - (Date.now() - lastActivity);
+
+  /**
+   * Restart the idle deadline when it ends during a login refresh, within the
+   * refresh's limit. It never ends while `loginSettled` waits, which has the
+   * same limit: the lock is only polled, so it can be gone before that notices.
+   */
+  const extendForLogin = (): boolean => {
+    if (loginWaits > 0) {
+      poke();
+      return true;
+    }
+    if (!isLoginRefreshing(lock)) return false;
+    refreshSeenAt ??= performance.now();
+    if (performance.now() - refreshSeenAt >= refreshLimitMs) return false;
+    poke();
+    return true;
   };
 
   const settleWaiter = (line: string | null, error: Error | null): boolean => {
@@ -124,12 +172,50 @@ export function spawnSupervised(options: {
       waiter.reject(failed);
       waiter = waiters.shift();
     }
+    for (const exitWaiter of [...exitWaiters]) exitWaiter.reject(failed);
+  };
+
+  /** Call `then` once no login refresh runs, the limit has passed, or the child is gone. */
+  const afterLogin = (then: () => void): void => {
+    const deadline = performance.now() + refreshLimitMs;
+    const step = (): void => {
+      if (!exit && performance.now() < deadline && isLoginRefreshing(lock)) {
+        setTimeout(step, LOGIN_REFRESH_POLL_MS);
+      } else {
+        then();
+      }
+    };
+    step();
+  };
+
+  const killTree = (): void => {
+    if (proc.pid !== undefined && proc.exitCode === null) {
+      killProcessTree(proc.pid);
+    }
+  };
+
+  /** End the tree once, after a running login refresh. Throws when an immediate kill fails. */
+  const endTree = (): void => {
+    if (ending) return;
+    ending = true;
+    if (exit || !isLoginRefreshing(lock)) {
+      killTree();
+      return;
+    }
+    finishingLogin = true;
+    afterLogin(() => {
+      try {
+        killTree();
+      } catch {
+        // The caller already has its error; nobody is left to report this to.
+      }
+    });
   };
 
   const terminate = (error: Error): void => {
     let failure = failed ?? error;
     try {
-      handle.killTree();
+      endTree();
     } catch (killError) {
       failure = new AggregateError([failure, killError], "Native request failed and its process tree could not be terminated");
       failed = failure;
@@ -143,6 +229,8 @@ export function spawnSupervised(options: {
 
   proc.stdout?.setEncoding("utf-8");
   proc.stdout?.on("data", (chunk: string) => {
+    // Nobody reads after a failure; keep the pipe empty while a refresh ends.
+    if (failed) return;
     stdoutText += chunk;
     let index = stdoutText.indexOf("\n");
     while (index !== -1) {
@@ -188,7 +276,9 @@ export function spawnSupervised(options: {
     if (!exit) {
       exit = info;
     }
-    for (const resolve of [...exitWaiters]) resolve(exit);
+    finishingLogin = false;
+    for (const waiter of [...exitWaiters]) waiter.resolve(exit);
+    resolveClosed();
   };
 
   const onAbort = (): void => {
@@ -254,8 +344,7 @@ export function spawnSupervised(options: {
         if (stdoutClosed) {
           return null;
         }
-        const remaining = options.timeoutMs - (Date.now() - lastActivity);
-        if (remaining <= 0) {
+        if (idleLeft() <= 0 && !extendForLogin()) {
           terminate(timeoutError("no native output within the request timeout"));
           throw failed;
         }
@@ -270,12 +359,19 @@ export function spawnSupervised(options: {
               reject(error);
             },
           };
-          const timer = setTimeout(() => {
+          const onIdle = (): void => {
+            // The deadline can have moved since the timer was set.
+            if (idleLeft() > 0 || extendForLogin()) {
+              timer = setTimeout(onIdle, idleLeft());
+              timer.unref();
+              return;
+            }
             const index = waiters.indexOf(waiter);
             if (index !== -1) waiters.splice(index, 1);
             terminate(timeoutError("no native output within the request timeout"));
             waiter.reject(failed!);
-          }, remaining);
+          };
+          let timer = setTimeout(onIdle, idleLeft());
           timer.unref();
           waiters.push(waiter);
         });
@@ -290,30 +386,38 @@ export function spawnSupervised(options: {
     },
 
     wait(): Promise<ExitInfo> {
-      if (exit) {
-        return failed && !cancelled ? Promise.reject(failed) : Promise.resolve(exit);
-      }
+      if (failed) return Promise.reject(failed);
+      if (exit) return Promise.resolve(exit);
       return new Promise((resolve, reject) => {
-        const onExit = (info: ExitInfo): void => {
+        const settle = (): void => {
           clearTimeout(timer);
-          exitWaiters.delete(onExit);
-          if (failed && !cancelled) reject(failed);
-          else resolve(info);
+          exitWaiters.delete(waiter);
+        };
+        const waiter = {
+          resolve: (info: ExitInfo) => {
+            settle();
+            resolve(info);
+          },
+          reject: (error: Error) => {
+            settle();
+            reject(error);
+          },
         };
         const timer = setTimeout(() => {
-          exitWaiters.delete(onExit);
           terminate(timeoutError("native process did not close within the request timeout"));
-          reject(failed);
         }, options.timeoutMs);
         timer.unref();
-        exitWaiters.add(onExit);
+        exitWaiters.add(waiter);
       });
     },
 
-    killTree(): void {
-      if (proc.pid !== undefined && proc.exitCode === null && !proc.killed) {
-        killProcessTree(proc.pid);
-      }
+    loginSettled(): Promise<void> {
+      loginWaits += 1;
+      return new Promise((resolve) => afterLogin(() => {
+        loginWaits -= 1;
+        poke();
+        resolve();
+      }));
     },
 
     cancel(): void {
@@ -321,6 +425,12 @@ export function spawnSupervised(options: {
       cancelled = true;
       terminate(cancelledError());
     },
+
+    get finishingLogin(): boolean {
+      return finishingLogin;
+    },
+
+    closed,
 
     get exitInfo(): ExitInfo | null {
       return exit;

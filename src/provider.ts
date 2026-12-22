@@ -42,14 +42,15 @@ export function createClaudeNativeProvider(report: (message: string) => void): P
         return;
       }
       if (!context.force && Date.now() - refreshedAt < 15 * 60_000) return;
-      const deadline = AbortSignal.timeout(12_000);
-      const signal = AbortSignal.any([context.signal, deadline]);
+      // Discovery fails by itself after 10 silent seconds, or later while Claude
+      // Code refreshes the login. This deadline only ends what neither covers.
+      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(60_000)]);
       try {
         const [{ discoverModels }, { loadWebCatalog }] = await Promise.all([
           import("./discovery.js"), import("./web-catalog.js"),
         ]);
         const picker = await discoverModels(signal);
-        const result = await loadWebCatalog(picker, signal);
+        const result = await loadWebCatalog(picker, AbortSignal.any([signal, AbortSignal.timeout(12_000)]));
         signal.throwIfAborted();
         // A page that did not load keeps the last confirmed answer: losing it would
         // change the request shape of running conversations. A page that loaded

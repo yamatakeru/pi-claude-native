@@ -16,7 +16,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { Socket } from "node:net";
-import { deepClone, isRecord } from "./types.js";
+import { deepClone, isCutOff, isRecord } from "./types.js";
 import type { NativeAssistantMessage, NativeUsage } from "./types.js";
 import type { JsonValue } from "@earendil-works/pi-ai/compat";
 
@@ -86,8 +86,8 @@ export class SseCapture {
   private arguments: Map<number, string> = new Map();
   /**
    * Names of tool calls whose streamed arguments are not valid JSON. Anthropic
-   * does not validate streamed tool input, so a reply cut off at max_tokens can
-   * end inside one. Such a call is dropped from the message, never run with
+   * does not validate streamed tool input, so a reply that is cut off can end
+   * inside one. Such a call is dropped from the message, never run with
    * guessed arguments.
    */
   readonly unparsed: string[] = [];
@@ -206,7 +206,7 @@ export class SseCapture {
   private onStop(): void {
     if (this.message && this.cut.size > 0) {
       const content = this.message.content as Array<Record<string, unknown>>;
-      if (this.message.stop_reason !== "max_tokens") {
+      if (!isCutOff(this.message.stop_reason)) {
         throw new Error(
           `Upstream tool input is not valid JSON (stop_reason ${String(this.message.stop_reason)})`,
         );

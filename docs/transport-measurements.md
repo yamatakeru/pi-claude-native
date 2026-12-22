@@ -377,6 +377,36 @@ Node's `autoSelectFamilyAttemptTimeout`, 250 ms by default, explains the timing.
 
 Not measured: the IPv4 handshake time on the failing network, and whether 2 seconds was enough there. The VPN on the test machine terminates TCP locally, so a slow handshake that eventually succeeds could not be reproduced. See [architecture.md](architecture.md) for the reasoning behind 2 seconds.
 
+## Ending Claude Code during a login refresh (#143)
+
+Measured on 2026-12-22 with Claude Code 2.1.355 and 2.1.300, in a Linux container without a network. A made-up expired login, a local token endpoint that accepts each refresh token once, and a delay before its answer stood in for Anthropic. Both versions behaved the same. "Lost" means the saved token was one the endpoint no longer accepted.
+
+| What ended Claude Code | Login |
+|---|---|
+| Nothing; token answer after 3 s | saved |
+| `SIGKILL` 0.5 s after the token request | lost |
+| `SIGTERM` or `SIGINT` 0.5 s after it; Claude Code exited 2 s later | lost |
+| Request files removed at the start of the refresh; it exited with 1 | lost |
+| Relay closed at the start of the refresh | saved |
+| Stdin closed after `initialize`; token answer after 9 s or more | lost |
+| Stdin held open; token answer after 9 s and 14 s | saved |
+| Stdin held open; no token answer | lost; Claude Code gave up after 30 s |
+
+With `initialize` alone, Claude Code exited about 2 seconds after it had answered: after 3.7 s on 2.1.300 and 5.6 s on 2.1.355. A 5-second token answer was therefore lost on 2.1.300 and saved on 2.1.355.
+
+The provider's own code then ran against the same setup, v0.10.2 and the fix:
+
+| Case | v0.10.2 | With the fix |
+|---|---|---|
+| Turn cancelled 1 s into a 9 s refresh | lost | saved |
+| Turn cancelled in the refresh after a 401 | lost | saved |
+| Discovery, 14 s refresh | lost | saved, catalog read after 14.2 s |
+| Discovery aborted 1 s into a 9 s refresh | lost | saved |
+
+Cancelling returned to the caller within 1 ms each time, no request reached the upstream afterwards, and no child or file was left.
+
+Do not repeat this on macOS with a scratch `HOME`: Claude Code looks for a login keychain there, and macOS shows a dialog that offers to reset the keychain. Not checked: Windows, and a real login.
+
 ## Whether Anthropic processes a request whose connection broke (#106)
 
 Pi 1.6.0 retries a relay failure after the request was sent ([ADR 0004](adr/0004-pi-owns-retries.md)). Whether Anthropic still processed the broken request was measured on 2026-11-20 (UTC), with prompt caching as the signal. A loopback proxy sat between the relay and `api.anthropic.com` (`PI_CLAUDE_NATIVE_TEST_UPSTREAM=1`) and cut only the first Messages request. Pi's auto-retry then sent the same request again, unmodified. Each run used installed Pi 1.6.0 and Claude Code 2.1.327, Claude Opus 5.5 at low effort, no tools, and a new prompt of about 24,000 tokens of random filler with a unique nonce, asking for `OK`. When Anthropic finishes reading a request's input, it writes that input to the cache, and the retry then reads it instead of writing it.
