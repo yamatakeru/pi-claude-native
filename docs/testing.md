@@ -54,15 +54,16 @@ Use `--pi /absolute/path/to/pi` or `PI_VERIFY_PI` to select another installed ex
 
 ## Verified environments
 
-The current maintainer installation is Pi 1.9.1 with Claude Code 2.1.346 on macOS arm64, confirmed with `pi --version` and `claude --version`. On these versions, these checks passed:
+The current maintainer installation is Pi 1.11.0 with Claude Code 2.1.355 on macOS arm64, confirmed with `pi --version` and `claude --version`. On 2026-12-22, these checks passed on these versions:
 
 - Offline startup (`npm run verify`): no stderr and no observed Claude child starts.
-- Fresh model request (`fresh --paid`): a successful response with the user's full extension set. The system prompt carried Pi 1.9's `codemode` and `model` sections, and the request carried the client label in `metadata` too (see [Client label in request metadata](transport-measurements.md#client-label-in-request-metadata)).
-- Real-CLI loopback checks (`npm run verify:loopback`): every scenario. They also passed on 2.1.300, the floor of the qualified range. The `append-only-*` scenarios came later; on 2026-12-22 every scenario, including them, passed on 2.1.354 and 2.1.300.
-- Replayed thinking, as a temporary loopback check on Opus 5.5 and Haiku 5.5: signed thinking restored from the carrier was sent in the next request. Whether the API accepts it on this version was not checked.
-- `npm run check` and `npm test` with the development dependencies on Pi 1.9.1.
+- Fresh model request (`fresh --paid`): a successful response with the user's full extension set.
+- Warm cache (`warm --paid`, no prior session): three successful requests, one upstream request each, stable Pi prompt and tool hashes, and cache reads of 0%, 64.52% and 65.07%. Each request read everything the earlier ones had written to the cache; the rest was a system prompt update that arrived during the run (see [Append-only requests](transport-measurements.md#append-only-requests)). On Pi 1.9.1 with Claude Code 2.1.345, without such an update, the reads were 0%, 97.86% and 98.96%.
+- Real-CLI loopback checks (`npm run verify:loopback`): every scenario. They also passed on 2.1.300, the floor of the qualified range.
+- `npm run check` and `npm test` with the development dependencies on Pi 1.11.0.
+- A login refresh during cancelled turns and discovery, as a temporary check in a Linux container on 2.1.355 and 2.1.300 (see [Ending Claude Code during a login refresh](transport-measurements.md#ending-claude-code-during-a-login-refresh-143)).
 
-Warm cache (`warm --paid`, no prior session) last ran on Pi 1.10.0 with Claude Code 2.1.354: three successful requests, one upstream request each, stable Pi prompt and tool hashes, and cache reads of 0%, 64.46% and 65.25%. Each request read everything the earlier ones had written; the rest was a system prompt update that arrived during the run (see [Append-only requests](transport-measurements.md#append-only-requests)). On Pi 1.9.1 with Claude Code 2.1.345, without such an update, the reads were 0%, 97.86% and 98.96%.
+On Pi 1.9.1 with Claude Code 2.1.346, a fresh request carried Pi 1.9's `codemode` and `model` system prompt sections, and the client label in `metadata` too (see [Client label in request metadata](transport-measurements.md#client-label-in-request-metadata)).
 
 Claude Code 2.1.263, 2.1.281, 2.1.290, 2.1.296 and 2.1.299 accept `text_not_typed` but ignore it: with the marker set, `@path` was still read and `/cost` still answered locally. That is why the floor is 2.1.300.
 
